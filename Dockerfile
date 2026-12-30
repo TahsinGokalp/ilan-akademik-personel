@@ -7,7 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
     && pip install --no-cache-dir -r requirements.txt \
     && python -m playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/*
-COPY ilan_cek.py parse_kadro.py server.py index.html ./
+COPY ilan_cek.py parse_kadro.py veritabani.py server.py index.html ./
 RUN mkdir /data && chown 1000:1000 /data
 ENV HOME=/tmp ILAN_DB=/data/ilanlar.db ILAN_HOST=0.0.0.0 ILAN_PORT=8000
 USER 1000:1000

@@ -11,6 +11,7 @@ Ayarlar ortam degiskeniyle de verilebilir: ILAN_DB, ILAN_HOST, ILAN_PORT, ILAN_O
 import argparse
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from parse_kadro import fold, sart_maddeleri
+from veritabani import baglan
 
 ROOT = Path(__file__).resolve().parent
 PAGE_SIZE = 20
@@ -31,8 +33,14 @@ SORTS = {
     "kurum": "kurum COLLATE NOCASE ASC, yayin_tarihi DESC",
     "goruntulenme": "goruntulenme DESC",
 }
+# Yayinda: site arsivlememis ve son tam listede gorulmus
+YAYINDA = "(COALESCE({0}arsivlendi, 0) = 0 AND {0}siteden_kalkma IS NULL)"
+YAYINDA_I = YAYINDA.format("i.")
+KALKTI = "NOT " + YAYINDA.format("") + " AS arsivlendi"
+# Iptal edilen ve duzeltme ilaniyla yenilenen kadrolar gecerli sayilmaz
+GECERLI_KADRO = YAYINDA_I + " AND k.durum = ''"
 LIST_COLS = ("id, ilan_no, baslik, kurum, il, yayin_tarihi, resmi_gazete_tarihi, "
-             "alt_kategori, goruntulenme, arsivlendi, url")
+             f"alt_kategori, goruntulenme, {KALKTI}, siteden_kalkma, tur, url")
 
 
 class Scraper:
@@ -176,7 +184,7 @@ def make_handler(db_path, scraper):
         except ValueError:
             pass
         if q.get("aktif") == "1":
-            where.append("i.arsivlendi = 0")
+            where.append(GECERLI_KADRO)
         w = ("WHERE " + " AND ".join(where)) if where else ""
         order = {"adet": "k.kadro_sayisi DESC, i.yayin_tarihi DESC", "kurum": "i.kurum COLLATE NOCASE, k.id"}.get(
             q.get("sirala"), "i.yayin_tarihi DESC, k.ilan_id DESC, k.id")
@@ -189,7 +197,8 @@ def make_handler(db_path, scraper):
         rows = query(
             "SELECT k.id, k.ilan_id, k.pozisyon_no, k.birim, k.bolum, k.anabilim_dali, k.uzmanlik, k.unvan, "
             "k.unvan_grup, k.kadro_sayisi, k.derece, k.ales_puani, k.ales_puan_turu, k.yabanci_dil_puani, "
-            "k.ales_min, k.dil_min, k.sartlar, k.aciklama, i.kurum, i.il, i.yayin_tarihi, i.arsivlendi, "
+            "k.ales_min, k.dil_min, k.sartlar, k.aciklama, i.kurum, i.il, i.yayin_tarihi, k.durum, "
+            f"NOT {YAYINDA_I} AS arsivlendi, "
             f"i.baslik ilan_baslik, i.url {base} ORDER BY {order} LIMIT ? OFFSET ?",
             args + [PAGE_SIZE, (page - 1) * PAGE_SIZE])
         return {"toplam": agg[0]["n"] if agg else 0, "toplam_adet": agg[0]["s"] if agg else 0,
@@ -207,7 +216,7 @@ def make_handler(db_path, scraper):
             where.append("(" + " OR ".join("k.unvan_grup LIKE ?" for _ in parts) + ")")
             args += [f"%{p}%" for p in parts]
         if q.get("aktif") == "1":
-            where.append("i.arsivlendi = 0")
+            where.append(GECERLI_KADRO)
         where.append("k.bolum_key != ''")
         rows = query(
             "SELECT k.bolum_key AS key, MIN(k.bolum_ad) AS ad, COUNT(*) AS satir, SUM(k.kadro_sayisi) AS kadro, "
@@ -226,7 +235,7 @@ def make_handler(db_path, scraper):
             where.append("(" + " OR ".join("k.unvan_grup LIKE ?" for _ in unv) + ")")
             args += [f"%{u}%" for u in unv]
         if body.get("aktif"):
-            where.append("i.arsivlendi = 0")
+            where.append(GECERLI_KADRO)
         rows = query(
             "SELECT k.bolum_key, k.bolum_ad, k.birim, k.anabilim_dali, k.uzmanlik, k.unvan_grup, k.unvan, "
             "k.kadro_sayisi, k.derece, k.ales_min, k.ales_puani, k.ales_puan_turu, k.dil_min, "
@@ -305,17 +314,24 @@ def make_handler(db_path, scraper):
         wb.save(buf)
         return buf.getvalue()
 
+    def son_calisma():
+        r = query("SELECT * FROM calismalar WHERE durum != 'calisiyor' ORDER BY id DESC LIMIT 1")
+        return r[0] if r else None
+
     def ozet():
         """Gosterge panelleri icin kucuk ozet."""
-        i = query("SELECT COUNT(*) n, COALESCE(SUM(arsivlendi=0), 0) aktif, MAX(son_gorulme) son FROM ilanlar")
-        k = query("SELECT COUNT(*) n FROM kadrolar k JOIN ilanlar i ON i.id=k.ilan_id WHERE i.arsivlendi=0")
+        i = query("SELECT COUNT(*) n, COALESCE(SUM(" + YAYINDA.format("") + "), 0) aktif, "
+                  "MAX(son_gorulme) son FROM ilanlar")
+        k = query("SELECT COUNT(*) n FROM kadrolar k JOIN ilanlar i ON i.id=k.ilan_id WHERE " + GECERLI_KADRO)
         dun = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
         y = query("SELECT COUNT(*) n FROM ilanlar WHERE ilk_gorulme >= ?", (dun,))
+        c = son_calisma()
         return {"ilan": i[0]["n"] if i else 0, "aktif_ilan": i[0]["aktif"] if i else 0,
                 "aktif_kadro": k[0]["n"] if k else 0, "yeni_24s": y[0]["n"] if y else 0,
                 "son_cekme": i[0]["son"] if i else None,
                 "durum": "cekiliyor" if scraper.running
-                         else "hata" if scraper.returncode not in (None, 0) else "hazir"}
+                         else "hata" if c and c["durum"] != "tamam" else "hazir",
+                "sorun": c["mesaj"] or c["durum"] if c and c["durum"] != "tamam" else ""}
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -353,7 +369,8 @@ def make_handler(db_path, scraper):
                     "GROUP BY 1 ORDER BY n DESC")]
                 return self.send(200, {"il": col("il"), "kurum": col("kurum"), "unvan_grup": ug,
                                        "kategori": col("alt_kategori"),
-                                       "stats": stats[0] if stats else {"n": 0, "d": 0, "son": None}})
+                                       "stats": stats[0] if stats else {"n": 0, "d": 0, "son": None},
+                                       "calisma": son_calisma()})
             if u.path == "/api/kadrolar":
                 return self.send(200, search_kadrolar(q))
             if u.path == "/api/bolumler":
@@ -369,8 +386,7 @@ def make_handler(db_path, scraper):
                         where.append(f"{col} = ?")
                         args.append(q[key])
                 if q.get("arsiv") in ("0", "1"):
-                    where.append("arsivlendi = ?")
-                    args.append(int(q["arsiv"]))
+                    where.append(("NOT " if q["arsiv"] == "1" else "") + YAYINDA.format(""))
                 w = ("WHERE " + " AND ".join(where)) if where else ""
                 order = SORTS.get(q.get("sirala"), SORTS["yeni"])
                 try:
@@ -389,9 +405,22 @@ def make_handler(db_path, scraper):
                 except ValueError:
                     return self.send(400, {"hata": "gecersiz id"})
                 rows = query("SELECT id, ilan_no, baslik, kurum, kurum_kodu, kaynak, il, ilce, "
-                             "yayin_tarihi, resmi_gazete_tarihi, kategori, goruntulenme, arsivlendi, "
+                             "yayin_tarihi, resmi_gazete_tarihi, kategori, goruntulenme, siteden_kalkma, tur, son_kontrol, "
+                             f"{KALKTI}, "
                              "url, icerik_html, icerik_metin, detay_cekildi, ilk_gorulme, son_gorulme "
                              "FROM ilanlar WHERE id=?", (i,))
+                if not rows:
+                    return self.send(404, {"hata": "bulunamadi"})
+                rows[0]["surumler"] = query(
+                    "SELECT id, cekildi, baslik FROM ilan_surumleri WHERE ilan_id=? ORDER BY id DESC", (i,))
+                rows[0]["iliskiler"] = query(
+                    "SELECT r.tur, 'hedef' yon, i.id, i.baslik, i.yayin_tarihi FROM ilan_iliskileri r "
+                    "JOIN ilanlar i ON i.id=r.hedef_id WHERE r.ilan_id=? UNION ALL "
+                    "SELECT r.tur, 'kaynak', i.id, i.baslik, i.yayin_tarihi FROM ilan_iliskileri r "
+                    "JOIN ilanlar i ON i.id=r.ilan_id WHERE r.hedef_id=?", (i, i))
+                return self.send(200, rows[0])
+            if re.fullmatch(r"/api/surum/\d+", u.path):
+                rows = query("SELECT * FROM ilan_surumleri WHERE id=?", (int(u.path.rsplit("/", 1)[1]),))
                 return self.send(200, rows[0]) if rows else self.send(404, {"hata": "bulunamadi"})
             self.send(404, {"hata": "yok"})
 
@@ -429,6 +458,8 @@ def main():
     ap.add_argument("--otomatik", type=saat, default=env("ILAN_OTOMATIK") or None, metavar="SS:DD",
                     help="her gun bu saatte ilanlari cek (varsayilan: kapali)")
     a = ap.parse_args()
+    if Path(a.db).exists():
+        baglan(a.db).close()  # eski surumle olusmus veritabanini yukseltir
     scraper = Scraper(a.db, a.otomatik)
     srv = ThreadingHTTPServer((a.host, a.port), make_handler(a.db, scraper))
     if a.otomatik:
