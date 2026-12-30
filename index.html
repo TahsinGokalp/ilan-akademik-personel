@@ -74,7 +74,7 @@
 </head>
 <body>
 <header>
-  <div style="flex:1 1 auto"><h1>Akademik Personel Alımları</h1><div class="sub" id="stats">…</div><div class="sub" id="oto" hidden></div></div>
+  <div style="flex:1 1 auto"><h1>Akademik Personel Alımları</h1><div class="sub" id="stats">…</div><div class="sub" id="oto" hidden></div><div class="sub" id="sorun" style="color:var(--warn)" role="status" hidden></div></div>
   <button id="cekBtn">İlanları çek / güncelle</button>
 </header>
 <nav class="tabs"><button class="tab on" data-v="viewKadro">Kadrolar</button><button class="tab" data-v="viewSart">Bölüm şartları</button><button class="tab" data-v="viewIlan">İlanlar</button></nav>
@@ -83,7 +83,7 @@
   <div class="sub" style="margin-bottom:8px">Listeden bir veya birden çok bölüm seçin; seçtiklerinizin ilan şartları bölüm bölüm, madde madde listelenir. Aynı şartı taşıyan kadrolar tek maddede birleşir.</div>
   <div class="filters">
     <input type="search" id="sbq" placeholder="Bölüm listesini filtrele (virgül = VEYA): işletme, pazarlama">
-    <label class="num"><input type="checkbox" id="saktif" checked> Sadece aktif ilanlar</label>
+    <label class="num"><input type="checkbox" id="saktif" checked> Sadece yayındaki, geçerli kadrolar</label>
   </div>
   <div class="chips" id="sunvan"></div>
   <div class="bbar">
@@ -110,7 +110,7 @@
     <select id="kkurum"><option value="">Tüm kurumlar</option></select>
     <label class="num">ALES en çok <input type="number" id="kales" min="0" max="100" placeholder="—"></label>
     <label class="num">Kadro en az <input type="number" id="kadet" min="1" placeholder="—"></label>
-    <label class="num"><input type="checkbox" id="kaktif" checked> Sadece aktif ilanlar</label>
+    <label class="num"><input type="checkbox" id="kaktif" checked> Sadece yayındaki, geçerli kadrolar</label>
     <select id="ksirala"><option value="yeni">En yeni ilan</option><option value="adet">Kadro sayısı</option><option value="kurum">Kuruma göre</option></select>
   </div>
   <div class="chips" id="kunvan"></div>
@@ -125,7 +125,7 @@
     <select id="il"><option value="">Tüm iller</option></select>
     <select id="kurum"><option value="">Tüm kurumlar</option></select>
     <select id="kategori"><option value="">Tüm kategoriler</option></select>
-    <select id="arsiv"><option value="">Aktif + arşiv</option><option value="0">Sadece aktif</option><option value="1">Sadece arşiv</option></select>
+    <select id="arsiv"><option value="">Hepsi</option><option value="0">Yayında olanlar</option><option value="1">Siteden kalkanlar</option></select>
     <select id="sirala"><option value="yeni">En yeni</option><option value="eski">En eski</option><option value="kurum">Kuruma göre</option><option value="goruntulenme">En çok görüntülenen</option></select>
   </div>
   <div class="sub" id="count" style="margin-bottom:8px"></div>
@@ -139,6 +139,8 @@
     <div class="grid" id="dGrid"></div>
     <div style="margin-bottom:10px"><button class="sec" id="toggle">Orijinal görünüm</button>
       <a id="dLink" target="_blank" rel="noopener" style="margin-left:10px">ilan.gov.tr'de aç ↗</a></div>
+    <div id="dIliski" style="margin-bottom:10px"></div>
+    <select id="dSurum" aria-label="İlan metninin sürümü" style="margin-bottom:10px" hidden></select>
     <div id="dBody"></div>
   </div>
 </dialog>
@@ -146,9 +148,9 @@
 <dialog id="cekDlg">
   <div class="dh"><h2>İlanları çek</h2><button class="sec" onclick="cekDlg.close()">Kapat</button></div>
   <div class="db">
-    <label><input type="checkbox" id="refresh"> Mevcut ilanların detaylarını da yeniden çek (daha uzun sürer)</label>
+    <label><input type="checkbox" id="refresh"> Yayındaki bütün ilanların metnini şimdi kontrol et (daha uzun sürer)</label>
     <div style="margin:10px 0"><button id="start">Başlat</button> <span class="sub" id="cekState"></span></div>
-    <div class="sub">Eski kayıtlar silinmez; yeni ilanlar eklenir, mevcutlar güncellenir.</div>
+    <div class="sub">Hiçbir ilan silinmez. Metni değişen ilanın eski hâli de saklanır.</div>
     <div id="log"></div>
   </div>
 </dialog>
@@ -157,6 +159,8 @@
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt=s=>s?new Date(s).toLocaleDateString('tr-TR'):'';
+const DURUM={iptal:'iptal edildi',duzeltildi:'düzeltme ilanıyla yenilendi',iptal_ilani:'iptal ilanı'};
+const turEt=t=>t==='iptal'?'<span class="tag arsiv">iptal ilanı</span>':t==='duzeltme'?'<span class="tag arsiv">düzeltme ilanı</span>':'';
 let page=1,timer,poll;
 
 async function api(u,o){const r=await fetch(u,o);return r.json()}
@@ -168,6 +172,9 @@ async function loadFilters(){
     el.innerHTML=first+f[k].map(v=>`<option>${esc(v)}</option>`).join('');el.value=cur;
   }
   $('stats').textContent=f.stats.n?`${f.stats.n} ilan kayıtlı · son güncelleme: ${f.stats.son?new Date(f.stats.son).toLocaleString('tr-TR'):'-'}`:'Henüz ilan yok — "İlanları çek" ile başlayın.';
+  const c=f.calisma,sorun=c&&c.durum!=='tamam';
+  $('sorun').hidden=!sorun;
+  if(sorun)$('sorun').textContent=`Son çekme sorunlu bitti (${new Date(c.baslangic).toLocaleString('tr-TR')}): ${c.mesaj||'yarım kaldı'}`;
 }
 
 async function load(){
@@ -181,7 +188,7 @@ async function load(){
   $('list').innerHTML=d.ilanlar.length?d.ilanlar.map(i=>`
     <div class="item" data-id="${i.id}"><b>${esc(i.baslik)}</b>
     <div class="meta"><span>${esc(i.kurum)}</span><span>${esc(i.il)}</span><span>${fmt(i.yayin_tarihi)}</span>
-    <span class="tag">${esc(i.alt_kategori)}</span>${i.arsivlendi?'<span class="tag arsiv">arşiv</span>':''}
+    <span class="tag">${esc(i.alt_kategori)}</span>${turEt(i.tur)}${i.arsivlendi?'<span class="tag arsiv">siteden kalktı</span>':''}
     <span>${i.goruntulenme??0} görüntülenme</span></div></div>`).join(''):'<div class="empty">Sonuç yok.</div>';
 }
 
@@ -197,12 +204,19 @@ async function open_(id){
   $('dTitle').textContent=cur.baslik;$('dLink').href=cur.url;
   const rows=[['İlan no',cur.ilan_no],['Kurum',cur.kurum],['İl / İlçe',[cur.il,cur.ilce].filter(Boolean).join(' / ')],
     ['Kategori',cur.kategori],['Yayın',fmt(cur.yayin_tarihi)],['Resmî Gazete',cur.resmi_gazete_tarihi],
-    ['Görüntülenme',cur.goruntulenme],['Durum',cur.arsivlendi?'Arşivde':'Aktif'],['İlk görülme',fmt(cur.ilk_gorulme)]];
+    ['Görüntülenme',cur.goruntulenme],['Durum',cur.arsivlendi?'Siteden kalktı'+(cur.siteden_kalkma?' ('+fmt(cur.siteden_kalkma)+')':''):'Yayında'],
+    ['İlk görülme',fmt(cur.ilk_gorulme)],['Son görülme',fmt(cur.son_gorulme)],['Metin kontrolü',fmt(cur.son_kontrol)]];
   $('dGrid').innerHTML=rows.filter(r=>r[1]).map(r=>`<span>${r[0]}</span><span>${esc(r[1])}</span>`).join('');
-  renderBody();$('detail').showModal();
+  $('dIliski').innerHTML=(cur.iliskiler||[]).map(r=>`<div>${r.yon==='hedef'?(r.tur==='iptal'?'İptal ettiği ilan':'Düzelttiği ilan'):(r.tur==='iptal'?'İptal ilanı':'Düzeltme ilanı')}: <a href="#" data-id="${r.id}">${esc(r.baslik)} (${fmt(r.yayin_tarihi)})</a></div>`).join('');
+  const v=cur.surumler||[];
+  $('dSurum').hidden=v.length<2;
+  $('dSurum').innerHTML=v.map((x,i)=>`<option value="${x.id}">${i?'Eski metin':'Güncel metin'} · ${new Date(x.cekildi).toLocaleString('tr-TR')}</option>`).join('');
+  renderBody();if(!$('detail').open)$('detail').showModal();
 }
 
 $('list').onclick=e=>{const it=e.target.closest('.item');if(it)open_(it.dataset.id)};
+$('dIliski').onclick=e=>{const a=e.target.closest('a');if(a){e.preventDefault();open_(a.dataset.id)}};
+$('dSurum').onchange=async()=>{const s=await api('/api/surum/'+$('dSurum').value);cur.icerik_html=s.icerik_html;cur.icerik_metin=s.icerik_metin;renderBody()};
 $('toggle').onclick=()=>{showHtml=!showHtml;renderBody()};
 $('prev').onclick=()=>{page--;load()};$('next').onclick=()=>{page++;load()};
 for(const k of ['il','kurum','kategori','arsiv','sirala'])$(k).onchange=()=>{page=1;load()};
@@ -250,7 +264,7 @@ async function loadKadro(){
       ${k.derece?`<span class="tag">Derece ${esc(k.derece)}</span>`:''}
       ${k.ales_min!=null?`<span class="tag">ALES ≥ ${k.ales_min}${k.ales_puan_turu?' ('+esc(k.ales_puan_turu)+')':''}</span>`:(k.ales_puani?`<span class="tag">ALES ${esc(k.ales_puani)}</span>`:'')}
       ${k.dil_min!=null?`<span class="tag">Dil ≥ ${k.dil_min}</span>`:(k.yabanci_dil_puani?`<span class="tag">Dil ${esc(k.yabanci_dil_puani)}</span>`:'')}
-      ${k.arsivlendi?'<span class="tag arsiv">arşiv</span>':''}</div>
+      ${DURUM[k.durum]?`<span class="tag arsiv">${DURUM[k.durum]}</span>`:''}${k.arsivlendi?'<span class="tag arsiv">siteden kalktı</span>':''}</div>
     <div class="sec2">${esc(k.kurum)} · ${esc(k.il)} · ${fmt(k.yayin_tarihi)}${k.pozisyon_no?' · İlan no '+esc(k.pozisyon_no):''}</div>
     ${sart?`<details><summary>Şartlar</summary><div class="sart">${esc(sart)}</div></details>`:''}
     <a onclick="open_(${k.ilan_id})">İlanın tamamı ›</a></div>`}).join(''):'<div class="empty">Sonuç yok.</div>';

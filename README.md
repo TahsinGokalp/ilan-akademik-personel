@@ -38,6 +38,8 @@ Arayüz <http://127.0.0.1:8000> adresinde açılır. Veritabanı `ilan-veri` adl
 |---|---|---|
 | `ILAN_OTOMATIK` | Günlük otomatik çekme saati (`SS:DD`); boşsa kapalı | `07:30` |
 | `TZ` | Saat dilimi | `Europe/Istanbul` |
+| `ILAN_KONTROL_GUN` | Yayındaki ilanın metni kaç günde bir kontrol edilsin | `3` |
+| `ILAN_KOPYA` | Aylık kopyaların klasörü; boşsa kapalı | kapalı |
 | `ILAN_DB` | Veritabanı yolu | `/data/ilanlar.db` |
 | `ILAN_HOST`, `ILAN_PORT` | Dinlenen adres ve port | `0.0.0.0`, `8000` |
 
@@ -96,8 +98,10 @@ Tüm ilanlar; başlık, kurum, ilan metni ve ilan numarasında arama; il/kurum/k
 ## Komut satırı
 
 ```bash
-python ilan_cek.py              # yeni ilanları ekler, detayı olanları atlar
-python ilan_cek.py --refresh    # tüm detayları yeniden çeker
+python ilan_cek.py              # yeni ilanları ekler, yayındakilerin metnini 3 günde bir kontrol eder
+python ilan_cek.py --refresh    # yayındaki bütün ilanların metnini şimdi kontrol eder
+python ilan_cek.py --kontrol-gun 7      # kontrol aralığı (gün; 0: kapalı)
+python ilan_cek.py --kopya-dizini yedek # ayda bir tarihli kopya yazar
 python ilan_cek.py --headed     # tarayıcıyı görünür açar (hata ayıklama)
 python ilan_cek.py --delay 1.5  # detay istekleri arası bekleme (sn, varsayılan 0.7)
 python ilan_cek.py --db x.db    # farklı veritabanı dosyası
@@ -107,6 +111,8 @@ python server.py --port 9000    # farklı port (varsayılan 8000)
 python server.py --otomatik 07:30  # her gün 07:30'da kendiliğinden çek
 ```
 
+Çıkış kodu: `0` sorunsuz, `1` çekme eksik ya da hatalı, `3` başka bir çekme zaten çalışıyor.
+
 Sunucu varsayılan olarak yalnızca yerel makineden erişilebilir ve kimlik doğrulaması yoktur; `--host 0.0.0.0` ile ağa **açmayın**.
 
 ## Dosyalar
@@ -115,7 +121,8 @@ Sunucu varsayılan olarak yalnızca yerel makineden erişilebilir ve kimlik doğ
 |---|---|
 | `ilan_cek.py` | İlanları ve detaylarını çeker, `ilanlar.db`'ye yazar; sonunda kadro ayrıştırmayı çalıştırır |
 | `parse_kadro.py` | İlan tablolarından kadro satırlarını (`kadrolar` tablosu) çıkarır, şartları maddelere ayırır |
-| `test_parse_kadro.py` | Farklı tablo düzenleri için ayrıştırma testleri (`python -m unittest`) |
+| `veritabani.py` | Veritabanı şeması, eski veritabanını yükseltme, aylık kopya |
+| `test_parse_kadro.py`, `test_toplama.py` | Ayrıştırma ve veri toplama testleri (`python -m unittest`) |
 | `server.py` | Web arayüzü + API (yalnızca standart kütüphane; Excel için `openpyxl`) |
 | `index.html` | Arayüz |
 | `requirements.txt` | Python bağımlılıkları |
@@ -126,20 +133,33 @@ Sunucu varsayılan olarak yalnızca yerel makineden erişilebilir ve kimlik doğ
 
 Site bir Angular uygulaması: sayfa açılırken ilan verisini kendi servisinden alıp ekranda gösteriyor. Script, sayfaları bir tarayıcıda (Playwright/Chromium) sıradan bir ziyaretçi gibi açar ve sayfanın yüklediği ilan verisini okur:
 
-1. Liste sayfaları (`?currentPage=1,2,…`) boş sayfaya gelene kadar gezilir. (Site `0` ve `1` için aynı ilk sayfayı döndürür.)
+1. Liste sayfaları (`?currentPage=1,2,…`) sitenin bildirdiği toplam ilan sayısına ulaşana kadar gezilir. (Site `0` ve `1` için aynı ilk sayfayı döndürür.)
 2. Her ilanın sayfası açılıp detay yanıtı (ilan metni dahil) kaydedilir.
 3. İlan HTML'indeki tablolar ayrıştırılıp `kadrolar` tablosuna yazılır.
 
 ### Artımlı güncelleme
-- Hiçbir ilan **silinmez**; siteden kalkanlar veritabanında kalır (`son_gorulme` eskiyse siteden kalkmış olabilir).
-- Yeni ilanlar eklenir, mevcutların liste bilgileri güncellenir, detayı çekilmiş olanlar atlanır; hata verenler sonraki çalıştırmada tekrar denenir.
-- `kadrolar` türetilmiş veridir; her çalıştırmada `ilanlar`'dan baştan üretilir.
+- Hiçbir ilan **silinmez**. Tam çekilen bir listede görünmeyen ilana `siteden_kalkma` tarihi yazılır; ilan geri dönerse işaret kalkar.
+- Yayındaki ilanların metni 3 günde bir yeniden kontrol edilir. Metin değişmişse eski hâli `ilan_surumleri` tablosunda kalır. Yalnız biçimi değişen metin yeni sürüm sayılmaz.
+- Metin iki kontrol arasında birden çok kez değişirse aradaki hâller yakalanamaz.
+- Liste eksik gelirse ya da ilan sayısı bir öncekinin yarısının altına düşerse hiçbir ilan "kalktı" diye işaretlenmez ve çekme hatalı sayılır. Sorun arayüzün başlığında görünür.
+- `kadrolar` ve `ilan_iliskileri` türetilmiş veridir; her çalıştırmada baştan üretilir.
+
+### İptal ve düzeltme ilanları
+Bu ilanlar, metindeki Resmî Gazete tarihi ve kurum adıyla asıl ilana bağlanır (`ilan_iliskileri`). Kadro numarası ve ünvanı tutan asıl kadro `iptal` ya da `duzeltildi` olur; böylece aynı kadro iki kez sayılmaz. Asıl ilan veritabanında yoksa bağ kurulmaz. Kadro numarası verilmemişse aynı günkü bütün ilanlara bağlanabilir.
 
 ## Veritabanı
 
-**`ilanlar`**: `id`, `ilan_no`, `baslik`, `kurum`, `il`, `ilce`, `yayin_tarihi`, `resmi_gazete_tarihi`, `kategori`, `alt_kategori`, `goruntulenme`, `arsivlendi`, `url`, `icerik_html`, `icerik_metin`, ham JSON'lar (`liste_json`, `detay_json`), `detay_cekildi`, `ilk_gorulme`, `son_gorulme`.
+**`ilanlar`**: `id`, `ilan_no`, `baslik`, `kurum`, `il`, `ilce`, `yayin_tarihi`, `resmi_gazete_tarihi`, `kategori`, `alt_kategori`, `goruntulenme`, `arsivlendi`, `url`, `icerik_html`, `icerik_metin`, ham JSON'lar (`liste_json`, `detay_json`), `detay_cekildi`, `ilk_gorulme`, `son_gorulme`, `siteden_kalkma`, `son_kontrol`, `tur` (`ilan`, `iptal`, `duzeltme`).
 
-**`kadrolar`** (ilan tablolarından): `ilan_id`, `birim`, `bolum`, `anabilim_dali`, `unvan`, `unvan_grup` (Profesör, Doçent, Dr. Öğr. Üyesi, Öğretim Görevlisi, Araştırma Görevlisi…), `kadro_sayisi`, `derece`, `ales_puani`, `ales_min`, `yabanci_dil_puani`, `dil_min`, `sartlar`, `aciklama`, `uzmanlik`, `bolum_ad`/`bolum_key` (bölüm adı ve normalleştirilmiş anahtarı), `ara`/`ara_sart` (Türkçe karakterleri sadeleştirilmiş arama alanları), `ham_json`.
+**`ilan_surumleri`**: ilan metninin her farklı hâli: `ilan_id`, `cekildi`, `baslik`, `icerik_html`, `icerik_metin`, `detay_json`.
+
+**`calismalar`**: her çekmenin kaydı: `baslangic`, `bitis`, `durum`, `liste_sayisi`, `yeni`, `degisen`, `kalkan`, `hatali`, `mesaj`.
+
+**`ilan_iliskileri`**: `ilan_id` (iptal/düzeltme ilanı), `hedef_id` (asıl ilan), `tur`.
+
+**`kadrolar`** (ilan tablolarından): `ilan_id`, `birim`, `bolum`, `anabilim_dali`, `unvan`, `unvan_grup` (Profesör, Doçent, Dr. Öğr. Üyesi, Öğretim Görevlisi, Araştırma Görevlisi…), `kadro_sayisi`, `derece`, `ales_puani`, `ales_min`, `yabanci_dil_puani`, `dil_min`, `sartlar`, `aciklama`, `uzmanlik`, `bolum_ad`/`bolum_key` (bölüm adı ve normalleştirilmiş anahtarı), `ara`/`ara_sart` (Türkçe karakterleri sadeleştirilmiş arama alanları), `ham_json`, `durum` (boş: geçerli; `iptal`, `duzeltildi`, `iptal_ilani`), `anahtar`.
+
+Kadroya atıf yaparken `id` değil `anahtar` kullanın: `id` her çekmede değişir, `anahtar` ilan metni ve ayrıştırıcı değişmedikçe aynı kalır.
 
 ```sql
 SELECT i.kurum, k.birim, k.bolum, k.kadro_sayisi, k.ales_min, k.sartlar

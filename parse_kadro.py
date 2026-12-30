@@ -12,10 +12,11 @@ derece, ALES / yabanci dil puanlari, ilan sartlari.
 import argparse
 import json
 import re
-import sqlite3
 import sys
 
 from bs4 import BeautifulSoup
+
+from veritabani import baglan
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS kadrolar (
@@ -43,11 +44,19 @@ CREATE TABLE IF NOT EXISTS kadrolar (
     ara                TEXT,   -- aranabilir alan (kurum/il/birim/bolum/abd/unvan), Turkce harfleri sadelestirilmis
     ara_sart           TEXT,   -- sartlar + aciklama + uzmanlik, sadelestirilmis
     bolum_ad           TEXT,   -- secim listesinde gorunen bolum adi (bolum > abd > birim)
-    bolum_key          TEXT    -- normallestirilmis bolum anahtari (gruplama)
+    bolum_key          TEXT,   -- normallestirilmis bolum anahtari (gruplama)
+    anahtar            TEXT,   -- "ilan:tablo:satir:sira"; ilan metni degismedikce ayni kalir
+    durum              TEXT NOT NULL DEFAULT ''  -- '' gecerli | iptal | duzeltildi | iptal_ilani
 );
 CREATE INDEX IF NOT EXISTS ix_kadro_ilan ON kadrolar(ilan_id);
 CREATE INDEX IF NOT EXISTS ix_kadro_unvan ON kadrolar(unvan_grup);
 CREATE INDEX IF NOT EXISTS ix_kadro_bolum ON kadrolar(bolum_key);
+CREATE TABLE IF NOT EXISTS ilan_iliskileri (
+    ilan_id  INTEGER NOT NULL REFERENCES ilanlar(id),  -- iptal / duzeltme ilani
+    hedef_id INTEGER NOT NULL REFERENCES ilanlar(id),  -- atif yapilan asil ilan
+    tur      TEXT NOT NULL,                            -- iptal | duzeltme
+    PRIMARY KEY (ilan_id, hedef_id)
+);
 """
 
 _TR = str.maketrans({"İ": "i", "I": "i", "ı": "i", "Ş": "s", "ş": "s", "Ç": "c", "ç": "c",
@@ -413,13 +422,80 @@ def parse_ilan(html, baslik):
     return out
 
 
+def ilan_turu(baslik, metin=""):
+    """'iptal', 'duzeltme' ya da 'ilan'. Baslikta yoksa metnin basindaki 'IPTAL ILANI' satirina bakar."""
+    f = fold(baslik)
+    m = re.search(r"\b(iptal|duzeltme)\b", f) or re.search(r"\b(iptal|duzeltme) ilani\b", fold((metin or "")[:250]))
+    return m.group(1) if m else "ilan"
+
+
+def gazete_tarihleri(metin):
+    """'03.12.2026 tarihli ... Resmi Gazete' atiflarindaki tarihler (GG.AA.YYYY)."""
+    f = fold(metin)
+    return {f"{int(g):02}.{int(a):02}.{y}" for g, a, y in re.findall(
+        r"(\d{1,2})[./](\d{1,2})[./](\d{4}) tarih(?:li)?\b.{0,60}?resmi gazete", f)}
+
+
+def iliskilendir(db):
+    """Iptal/duzeltme ilanlarini ayni kurumun atif yapilan tarihteki ilanina baglar.
+
+    Kadro numarasi ve unvani tutan asil kadrolar 'iptal' ya da 'duzeltildi' olur; boylece ayni kadro
+    iki kez sayilmaz. Asil ilan veritabaninda yoksa bag kurulmaz."""
+    ilanlar = db.execute("SELECT id, baslik, kurum, resmi_gazete_tarihi, icerik_metin FROM ilanlar").fetchall()
+    db.executemany("UPDATE ilanlar SET tur=? WHERE id=?", [(ilan_turu(b, m), i) for i, b, _, _, m in ilanlar])
+    asil = {}
+    for i, b, kurum, tarih, m in ilanlar:
+        if ilan_turu(b, m) == "ilan":
+            asil.setdefault((kurum, tarih), []).append(i)
+    no = lambda s: re.sub(r"[^a-z0-9]", "", fold(s))
+    def kadrolar(i):
+        return {(no(p), u): k for k, p, u in db.execute(
+            "SELECT id, pozisyon_no, unvan_grup FROM kadrolar WHERE ilan_id=?", (i,)) if no(p)}
+    for i, b, kurum, _, m in ilanlar:
+        tur = ilan_turu(b, m)
+        if tur == "ilan":
+            continue
+        if tur == "iptal":
+            db.execute("UPDATE kadrolar SET durum='iptal_ilani' WHERE ilan_id=?", (i,))
+        adaylar = [h for t in gazete_tarihleri(m) for h in asil.get((kurum, t), [])]
+        kendi = kadrolar(i)
+        eslesen = {h: [k for anahtar, k in kadrolar(h).items() if anahtar in kendi] for h in adaylar}
+        # Ayni gun birden cok ilan varsa kadro numarasi tutan(lar) secilir
+        hedefler = [h for h in adaylar if eslesen[h]] or adaylar
+        for h in hedefler:
+            db.execute("INSERT OR IGNORE INTO ilan_iliskileri VALUES (?,?,?)", (i, h, tur))
+            db.executemany("UPDATE kadrolar SET durum=? WHERE id=? AND durum != 'iptal'",
+                           [("iptal" if tur == "iptal" else "duzeltildi", k) for k in eslesen[h]])
+
+
 def parse_all(db):
-    db.execute("DROP TABLE IF EXISTS kadrolar")  # turetilmis veri: sema degisse de bastan kurulur
-    db.executescript(SCHEMA)
+    """Turetilmis tablolari (kadrolar, ilan_iliskileri) tek islemde bastan kurar; okuyanlar yarim veri gormez."""
+    if db.in_transaction:
+        db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        n = _parse_all(db)
+        iliskilendir(db)
+        db.commit()
+        return n
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def _parse_all(db):
+    for t in ("kadrolar", "ilan_iliskileri"):
+        db.execute(f"DROP TABLE IF EXISTS {t}")
+    for cumle in re.sub(r"--[^\n]*", "", SCHEMA).split(";"):
+        if cumle.strip():
+            db.execute(cumle)
     n = 0
     for ilan_id, baslik, kurum, il, html in db.execute(
             "SELECT id, baslik, kurum, il, icerik_html FROM ilanlar WHERE icerik_html IS NOT NULL").fetchall():
+        sira = {}
         for r in parse_ilan(html, baslik):
+            yer = f"{ilan_id}:{r['tablo_no']}:{r['satir_no']}"
+            sira[yer] = sira.get(yer, 0) + 1
             ara = fold(" ".join([kurum or "", il or "", r["birim"], r["bolum"], r["anabilim_dali"],
                                  r["unvan"], r["unvan_grup"]]))
             bad = bolum_adi(r)
@@ -428,15 +504,14 @@ def parse_all(db):
                 """INSERT INTO kadrolar (ilan_id, tablo_no, satir_no, pozisyon_no, birim, bolum, anabilim_dali,
                        uzmanlik, unvan, unvan_grup, kadro_sayisi, derece, ales_puani, ales_puan_turu,
                        yabanci_dil_puani, ales_min, dil_min, sartlar, aciklama, ham_json, ara, ara_sart,
-                       bolum_ad, bolum_key)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       bolum_ad, bolum_key, anahtar)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (ilan_id, r["tablo_no"], r["satir_no"], r["pozisyon_no"], r["birim"], r["bolum"],
                  r["anabilim_dali"], r["uzmanlik"], r["unvan"], r["unvan_grup"], r["kadro_sayisi"],
                  r["derece"], r["ales_puani"], r["ales_puan_turu"], r["yabanci_dil_puani"], r["ales_min"],
                  r["dil_min"], r["sartlar"], r["aciklama"], json.dumps(r["ham"], ensure_ascii=False),
-                 ara, ara_sart, bad, bolum_anahtar(bad)))
+                 ara, ara_sart, bad, bolum_anahtar(bad), f"{yer}:{sira[yer]}"))
             n += 1
-    db.commit()
     return n
 
 
@@ -457,7 +532,7 @@ if __name__ == "__main__":
     ap.add_argument("--db", default="ilanlar.db")
     ap.add_argument("--rapor", action="store_true")
     a = ap.parse_args()
-    con = sqlite3.connect(a.db)
+    con = baglan(a.db)
     print(parse_all(con), "kadro satiri yazildi.")
     if a.rapor:
         report(con)
