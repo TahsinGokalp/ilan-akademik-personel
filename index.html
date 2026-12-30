@@ -74,7 +74,7 @@
 </head>
 <body>
 <header>
-  <div style="flex:1 1 auto"><h1>Akademik Personel Alımları</h1><div class="sub" id="stats">…</div></div>
+  <div style="flex:1 1 auto"><h1>Akademik Personel Alımları</h1><div class="sub" id="stats">…</div><div class="sub" id="oto" hidden></div></div>
   <button id="cekBtn">İlanları çek / güncelle</button>
 </header>
 <nav class="tabs"><button class="tab on" data-v="viewKadro">Kadrolar</button><button class="tab" data-v="viewSart">Bölüm şartları</button><button class="tab" data-v="viewIlan">İlanlar</button></nav>
@@ -222,7 +222,7 @@ $('start').onclick=async()=>{
   const r=await api('/api/cek',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({refresh:$('refresh').checked})});
   $('cekState').textContent=r.mesaj;startPoll();
 };
-api('/api/durum').then(s=>{if(s.running)startPoll()});
+api('/api/durum').then(s=>{if(s.running)startPoll();if(s.otomatik){$('oto').textContent=`Her gün ${s.otomatik} saatinde kendiliğinden güncellenir`;$('oto').hidden=false}});
 
 /* ---------- Kadrolar ---------- */
 let kpage=1,ktimer,unvanSel=new Set();
