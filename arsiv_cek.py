@@ -36,6 +36,41 @@ _AKADEMIK = re.compile(r"ogretim (uye|eleman|gorevli)|arastirma gorevli|akademik
 _KADRO = re.compile(r"alim|alinacak|kadro|iptal|duzeltme|basvur")
 
 
+# Iki kaynakta farkli yazilan adlar (kurum_anahtari ciktisi -> ortak anahtar)
+_ESAD = {"kirsehir ahi": "kirsehir ahi evran", "izmir ege": "ege", "msb milli savunma": "milli savunma"}
+
+
+def kurum_anahtari(ad):
+    """'MSB MİLLÎ SAVUNMA ÜNİVERSİTESİ (MSÜ) REKTÖRLÜĞÜ' -> 'milli savunma'; ayni kurumu iki kaynakta eslestirir."""
+    f = re.sub(r"[^a-z0-9 ]+", " ", fold(re.sub(r"\(.*?\)", " ", ad or "")))
+    f = " ".join(re.sub(r"\b(universitesi|rektorlugu(nden)?)\b", " ", f).split())
+    return _ESAD.get(f, f)
+
+
+def esitle(db):
+    """Arsiv kayitlarinda kurum adini ilan.gov.tr'deki yazimla esitler, sonradan mukerrer oldugu anlasilanlari cikarir.
+    Analize alinmis ilana dokunmaz."""
+    adlar, gunluk = {}, set()
+    for kurum, tarih in db.execute("SELECT kurum, resmi_gazete_tarihi FROM ilanlar WHERE id > 0 ORDER BY id"):
+        adlar[kurum_anahtari(kurum)] = kurum
+        gunluk.add((kurum_anahtari(kurum), tarih))
+    cikan = 0
+    for url, gun, kurum, durum, ilan_id in db.execute(
+            "SELECT url, gun, kurum, durum, ilan_id FROM arsiv_dosyalari WHERE durum NOT IN ('gun', 'mukerrer', 'ilgisiz')").fetchall():
+        k = kurum_anahtari(kurum)
+        if (k, f"{date.fromisoformat(gun):%d.%m.%Y}") in gunluk:
+            if not db.execute("SELECT 1 FROM analizler WHERE ilan_id=?", (ilan_id,)).fetchone():
+                db.execute("DELETE FROM ilan_surumleri WHERE ilan_id=?", (ilan_id,))
+                db.execute("DELETE FROM ilanlar WHERE id=? AND id < 0", (ilan_id,))
+                db.execute("UPDATE arsiv_dosyalari SET durum='mukerrer', kadro=0 WHERE url=?", (url,))
+                cikan += 1
+        elif adlar.get(k, kurum) != kurum:
+            db.execute("UPDATE arsiv_dosyalari SET kurum=? WHERE url=?", (adlar[k], url))
+            db.execute("UPDATE ilanlar SET kurum=?, baslik=replace(baslik, ?, ?) WHERE id=? AND id < 0", (adlar[k], kurum, adlar[k], ilan_id))
+    db.commit()
+    return cikan
+
+
 def indir(url, deneme=3):
     """Sayfa govdesi; 404 icin None."""
     for i in range(1, deneme + 1):
@@ -143,7 +178,7 @@ def pdf_isle(db, gun, kurum, url, sira):
     gazete = f"{gun:%d.%m.%Y}"
     ayni = [r[0] for r in db.execute(
         "SELECT kurum FROM ilanlar WHERE resmi_gazete_tarihi=? AND id > 0", (gazete,))]
-    if fold(kurum) in {fold(re.sub(r"\(.*?\)", "", k or "")) for k in ayni}:
+    if kurum_anahtari(kurum) in {kurum_anahtari(k) for k in ayni}:
         return "mukerrer", None, 0
     icerik, uzunluk, goruntu = pdf_oku(indir(url) or b"")
     metin = html_to_text(icerik)
@@ -214,6 +249,8 @@ def main():
     while kilit is None:
         time.sleep(30)
         kilit = kilitle(a.db)
+    cikan = esitle(db)
+    print("Sonradan mukerrer cikan:", cikan)
     print("Toplam:", dict(sayac), "| ayristirilan kadro satiri:", parse_all(db))
     db.close()
     return 1 if sayac["hata"] else 0
