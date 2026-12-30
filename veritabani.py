@@ -61,6 +61,77 @@ CREATE TABLE IF NOT EXISTS calismalar (
     hatali       INTEGER,         -- detayi cekilemeyen ilan
     mesaj        TEXT
 );
+
+-- Resmi Gazete arsivinde bakilan her PDF (ve bitirilen her gun: durum='gun')
+CREATE TABLE IF NOT EXISTS arsiv_dosyalari (
+    url      TEXT PRIMARY KEY,
+    gun      TEXT NOT NULL,
+    kurum    TEXT,
+    durum    TEXT NOT NULL,   -- eklendi | tablosuz | goruntu | mukerrer | ilgisiz | hata | gun
+    ilan_id  INTEGER,
+    kadro    INTEGER,
+    islendi  TEXT,
+    okuma_json TEXT           -- taranmis PDF'in yapay zekayla okunan kadro satirlari
+);
+
+-- Ilan-kisi iliskisi analizi
+CREATE TABLE IF NOT EXISTS analizler (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ilan_id       INTEGER NOT NULL REFERENCES ilanlar(id),
+    kadro_anahtar TEXT NOT NULL UNIQUE,
+    kadro_json    TEXT NOT NULL,     -- siraya alindigi andaki kadro (kadrolar tablosu yeniden uretilir)
+    kaynak        TEXT NOT NULL,     -- elle | kural | orneklem
+    durum         TEXT NOT NULL DEFAULT 'sirada',  -- sirada | toplandi | tamam | hata
+    eklendi       TEXT NOT NULL,
+    toplandi      TEXT,
+    bitti         TEXT,
+    deneme        INTEGER NOT NULL DEFAULT 0,
+    hata          TEXT,
+    birim_yeri    TEXT,              -- adaylarin toplandigi birim; NULL: bulunamadi, '': aranmadi
+    birim_kisi    INTEGER,
+    uygun_kisi    INTEGER,           -- birimde, kadroya basvurabilecek unvandaki kisi
+    ozellestirme  INTEGER,           -- 0 genel .. 3 asiri ozel (yapay zeka)
+    sonuc         TEXT,              -- sahipli | sahipsiz | belirsiz (yapay zeka)
+    gerekce       TEXT,
+    kosullar_json TEXT,
+    model         TEXT,
+    istem_surumu  TEXT,
+    maliyet_usd   REAL,
+    elle_sonuc    TEXT,              -- arastirmacinin karari
+    elle_ozellestirme INTEGER,
+    elle_not      TEXT,
+    elle_tarih    TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_analiz_durum ON analizler(durum);
+CREATE TABLE IF NOT EXISTS kisiler (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    guid           TEXT UNIQUE,
+    ad             TEXT NOT NULL,
+    unvan          TEXT,
+    kadro_yeri     TEXT,
+    alanlar        TEXT,
+    profil_url     TEXT,
+    kaynak         TEXT,
+    guncellendi    TEXT,
+    profil_json    TEXT,
+    profil_cekildi TEXT
+);
+CREATE TABLE IF NOT EXISTS adaylar (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    analiz_id  INTEGER NOT NULL REFERENCES analizler(id),
+    kisi_id    INTEGER NOT NULL REFERENCES kisiler(id),
+    kaynak     TEXT NOT NULL DEFAULT 'otomatik',  -- otomatik | elle
+    uyum       INTEGER,   -- 0-100 (yapay zeka)
+    kanit_json TEXT,
+    karsi      TEXT,
+    elle_karar TEXT,      -- iliskili | iliskisiz | belirsiz
+    elle_not   TEXT,
+    UNIQUE (analiz_id, kisi_id)
+);
+CREATE TABLE IF NOT EXISTS birim_onbellek (anahtar TEXT PRIMARY KEY, yer TEXT, kartlar_json TEXT, cekildi TEXT);
+CREATE TABLE IF NOT EXISTS orneklemler (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, zaman TEXT, secim_json TEXT, evren INTEGER, secilen INTEGER, tohum INTEGER);
+CREATE TABLE IF NOT EXISTS ayarlar (anahtar TEXT PRIMARY KEY, deger TEXT NOT NULL);
 """
 
 EK_SUTUNLAR = {
