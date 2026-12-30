@@ -79,27 +79,36 @@ def clean(s):
 
 
 # ---------- baslik eslemesi ----------
+KADRO = "kadro:"         # "kadro:Doçent"  -> o unvandaki kadro adedi
+KADRO_DERECE = "derece:"  # "derece:Doçent" -> o unvandaki kadronun derecesi
+
+
 def map_header(h):
     f = fold(h)
     if not f:
         return None
+    ug = unvan_grup(h) if len(f) < 45 and "unvan" not in f else ""
+    if ug and "," not in ug:
+        return KADRO + ug  # unvan basina ayri sutun: hucrede o unvandan kac kadro oldugu yazar
     if "ales" in f:
         return "ales_turu" if "tur" in f else "ales"
-    if "yabanci dil" in f or "yds" in f or "yokdil" in f or "yab.dil" in f or "yab dil" in f:
+    if "yabanci dil" in f or "yds" in f or "yokdil" in f or "yab.dil" in f or "yab dil" in f \
+            or re.match(r"(asgari )?(y\.? ?|yab\.? ?)?dil( ?puan.*)?$", f):
         return "dil"
-    if "uzmanlik" in f:
+    if "uzmanlik" in f and not re.search(r"sart|kosul", f):
         return "uzmanlik"
     if "unvan" in f:
         return "unvan"
-    if re.search(r"\b(adet|adedi|adt|sayi|sayisi|ad)\b", f) or "kadro sayi" in f or "adet" in f:
+    if re.search(r"\b(adet|adedi|adt|sayi|sayisi|ad)\b", f) or "kadro sayi" in f or "adet" in f or f.replace(" ", "") == "adedi":
         return "adet"
-    if re.search(r"derece|\bdrc\b|\bder\b|k/d|kadro der", f):
+    if re.search(r"derece|\bdrc\b|\bder\b|k/d|kadro der|^kd$", f):
         return "derece"
-    if re.fullmatch(r"(ilan |ilan sira |sira |s\.?n\.?|)(no|kodu|numarasi|sira no|sira numarasi)\.?", f) or f in ("s.n.", "no"):
+    if re.fullmatch(r"(ilan |ilan sira |sira |kadro |s\.?n\.?|s\.? ?|)(no|kodu|numarasi|sira no|sira numarasi)[.:]*", f) \
+            or re.fullmatch(r"(ilan )?(s\.? ?n\.?|nm\.?|sira)", f):
         return "no"
     has_bolum = "bolum" in f or "program" in f
     has_abd = "anabilim" in f or re.search(r"\babd\b|a\.b\.d|\basd\b|bilim dali|sanat dali", f)
-    has_birim = re.search(r"fakulte|birim|yuksekokul|enstitu|meslek", f)
+    has_birim = re.search(r"fakulte|birim|yuksekokul|enstitu|meslek|^kurulus$", f)
     if has_birim and (has_bolum or has_abd):
         return "birim"  # birlesik: birim/bolum/abd tek hucrede
     if has_bolum and has_abd:
@@ -112,8 +121,12 @@ def map_header(h):
         return "birim"
     if "aciklama" in f:
         return "aciklama"
-    if re.search(r"sart|kosul|aranan|nitelik|kriter", f):
+    if re.search(r"sart|kosul|aranan|niteli[kg]|kriter|^ilan son hali$", f):
         return "sart"
+    if re.fullmatch(r"alani?:?", f):
+        return "alan"
+    if f == "kadro":
+        return "kadro"
     return None
 
 
@@ -157,32 +170,106 @@ def expand_table(table):
     return grid
 
 
+def veri_satiri(row):
+    """Baslik olamayacak satir: tek basina sayi, cok uzun metin ya da sart cumlesi iceriyor."""
+    return any(c.strip().isdigit() or len(c) > 150 or re.search(r"(olmak|bulunmak|olmasi)\.?$", fold(c))
+               for c in row)
+
+
 def header_score(row):
     """Satir bir baslik satiri ise (eslesen farkli alan sayisi), degilse 0 dondurur."""
+    if veri_satiri(row):
+        return 0, None
     m = [map_header(c) for c in row]
-    known = {x for x in m if x}
-    if len(known) >= 3 and len(known & {"unvan", "adet", "sart", "birim", "bolum", "abd"}) >= 2             and known & {"unvan", "adet", "birim", "bolum", "abd"}:
+    known = {"unvan" if x.startswith(KADRO) else x for x in m if x}
+    yer = known & {"unvan", "adet", "birim", "bolum", "abd"}
+    if len(known) >= 3 and len(known & {"unvan", "adet", "sart", "birim", "bolum", "abd"}) >= 2 and yer:
         return len(known), m
     return 0, None
 
 
-def find_header(grid):
-    """Ilk 6 satir icinde en cok alan eslesen satiri baslik secer (grup basliklarini atlamak icin)."""
-    best = (0, None, None)
-    for i, row in enumerate(grid[:6]):
-        sc, m = header_score(row)
-        if sc > best[0]:
-            best = (sc, i, m)
-    return (best[1], best[2]) if best[0] else (None, None)
+def birlestir(ust, alt):
+    """Iki satirli basligin ayni sutundaki iki anahtarini tek anahtara indirir."""
+    for a, b in ((ust, alt), (alt, ust)):
+        if a and a.startswith(KADRO):
+            return KADRO_DERECE + a[len(KADRO):] if b == "derece" else a
+    return alt or ust
+
+
+def tamamla(mapping, rows):
+    """Tek basina anlami belirsiz basliklari ("KADRO", "ALAN") tablonun geri kalanina bakarak cozer."""
+    out = list(mapping)
+    for i, key in enumerate(mapping):
+        if key == "kadro":
+            hucreler = [r[i] for r in rows if i < len(r) and r[i]]
+            if "unvan" not in mapping and any(unvan_grup(c) for c in hucreler):
+                out[i] = "unvan"
+            elif "adet" not in mapping and any(c.isdigit() for c in hucreler):
+                out[i] = "adet"
+            else:
+                out[i] = None
+        elif key == "alan":
+            out[i] = None if {"sart", "aciklama"} & set(mapping) else "sart"
+    return out
+
+
+def baslik_oku(grid, i):
+    """grid[i] baslik ise (anahtarlar, baslik metinleri, basligin satir sayisi), degilse None."""
+    sc, m = header_score(grid[i])
+    if not sc:
+        return None
+    basliklar, n = grid[i], 1
+    if i + 1 < len(grid) and len(grid[i + 1]) == len(m):
+        sc2, m2 = header_score(grid[i + 1])
+        # ikinci baslik satiri: rowspan'li hucreler ilk satirla ayni kalir
+        if sc2 and any(a and a == b for a, b in zip(grid[i], grid[i + 1])):
+            m, n = [birlestir(a, b) for a, b in zip(m, m2)], 2
+            basliklar = grid[i + 1]
+    return tamamla(m, grid[i + n:]), basliklar, n
+
+
+def tekrarsiz(mapping, basliklar):
+    """colspan yuzunden yan yana tekrar eden sutunlari atar."""
+    return [k for i, k in enumerate(mapping) if not i or fold(basliklar[i]) != fold(basliklar[i - 1])]
+
+
+def devam_eslemesi(grid, onceki):
+    """Basliksiz tablo onceki tablonun devami mi? Oyleyse onun sutun eslemesini dondurur."""
+    if not onceki:
+        return None
+    for mapping in (onceki[0], tekrarsiz(*onceki)):
+        rows = [r for r in grid if len(r) == len(mapping) and len({c for c in r if c}) > 1]
+        if len(mapping) < 4 or not rows:
+            continue
+        def uygun(row):
+            v = dict(zip(mapping, row))
+            if "unvan" in v:
+                return bool(unvan_grup(v["unvan"]))
+            if any(k and k.startswith(KADRO) for k in v):
+                return any(k and k.startswith(KADRO) and c.strip().isdigit() for k, c in zip(mapping, row))
+            return v.get("adet", "").strip().isdigit()
+        if sum(map(uygun, rows)) > len(rows) / 2:
+            return mapping
+    return None
+
+
+_BIRIM = re.compile(r"fakulte|yuksekokul|yuksek okul|enstitu|rektorlu|konservatuvar|\bmyo\b|merkezi|mudurlu|koordinatorlu")
+
+
+def birim_basligi(h):
+    """Baslikta 'BIRIM' yerine dogrudan birimin adi mi yaziyor? (or. 'UYGULAMALI BILIMLER FAKULTESI')"""
+    f = fold(h)
+    m = re.fullmatch(r"([^/]+) (fakultesi|yuksekokulu|enstitusu|konservatuvari)", f)
+    return bool(m) and m.group(1) != "meslek"
 
 
 # ---------- unvan / puan ----------
 def unvan_grup(*texts):
     f = fold(" ".join(t for t in texts if t))
     found = []
-    if re.search(r"dr\.? ?ogr\.? ?uye|doktor ogretim uye", f):
+    if re.search(r"dr\.? ?ogr(?:etim)?\.? ?uy|doktor ogretim uye", f):
         found.append("Dr. Öğr. Üyesi")
-    if re.search(r"docent|\bdoc\b|\bdoc\.", f):
+    if re.search(r"d(?:o|ci)cent|\bdoc\b|\bdoc\.", f):
         found.append("Doçent")
     if re.search(r"profesor|\bprof\b|\bprof\.", f):
         found.append("Profesör")
@@ -235,62 +322,94 @@ def parse_ilan(html, baslik):
         r"(?:yds|yokdil|yabanci dil).{0,150}?en az\s*(\d{2,3})", doc) if 20 <= float(m) <= 100}
     doc_ales = next(iter(ales_vals)) if len(ales_vals) == 1 else None
     doc_dil = next(iter(dil_vals)) if len(dil_vals) == 1 else None
+    onceki = None  # bir onceki kadro tablosunun (anahtarlar, basliklar) ikilisi
+    ctx_birim = ""
     for tno, table in enumerate(soup.find_all("table"), 1):
         grid = expand_table(table)
-        hi, mapping = find_header(grid)
-        if hi is None:
+        ilk = next((i for i in range(min(6, len(grid))) if header_score(grid[i])[0]), None)
+        mapping = devam_eslemesi(grid[:ilk], onceki)
+        if ilk is None and mapping is None:
             continue
-        ctx_birim = ""
+        if mapping is None:
+            ctx_birim = ""  # yeni tablo; devam tablosunda birim onceki tablodan surer
         ctx_unvan = ""
-        for r in grid[:hi]:  # baslik ustundeki tek hucreli satir (ör. "DOKTOR ÖĞRETİM ÜYESİ")
-            if len({c for c in r if c}) == 1:
-                if unvan_grup(r[0]):
-                    ctx_unvan = r[0]
-                elif len(r[0]) < 80:
-                    ctx_birim = r[0]  # ör. "TIP FAKULTESI"
-        hdr_fold = [fold(c) for c in grid[hi]]
-        for sno, row in enumerate(grid[hi + 1:], 1):
+        hdr_fold = []
+        atla = 0
+        for sno, row in enumerate(grid):
+            if atla:
+                atla -= 1
+                continue
+            distinct = {c for c in row if c}
+            if not distinct:
+                continue
+            baslik_mi = baslik_oku(grid, sno)
+            if baslik_mi:
+                mapping, basliklar, n = baslik_mi
+                atla = n - 1
+                hdr_fold = [fold(c) for c in basliklar]
+                onceki = (mapping, basliklar)
+                for i, key in enumerate(mapping):
+                    if key == "birim" and birim_basligi(basliklar[i]):
+                        ctx_birim = basliklar[i]
+                        if "bolum" not in mapping:
+                            mapping[i] = "bolum"
+                continue
+            if len(distinct) == 1 and (mapping is None or len(row) > 2):
+                metin = next(iter(distinct))
+                if not metin.strip().isdigit():
+                    if unvan_grup(metin) and len(metin) < 60 and not _BIRIM.search(fold(metin)):
+                        ctx_unvan = metin  # "DOKTOR OGRETIM UYESI" gibi ara baslik
+                    elif mapping is not None or len(metin) < 80:
+                        ctx_birim = metin  # "TIP FAKULTESI" gibi ara baslik
+                    continue
+            if mapping is None:
+                continue
+            row = [("" if re.fullmatch(r"[-–—\s]+", c) else c) for c in row]
             row = (row + [""] * len(mapping))[: len(mapping)]
             vals = {}
             for key, cell in zip(mapping, row):
                 if key:
-                    vals[key] = (vals[key] + " " + cell).strip() if key in vals and cell and cell != vals[key] else vals.get(key) or cell
-            distinct = {c for c in row if c}
-            if not distinct:
-                continue
+                    onceki_deger = vals.get(key, "")
+                    if not onceki_deger:
+                        vals[key] = cell
+                    elif cell and not onceki_deger.endswith(cell):  # colspan tekrarini ekleme
+                        vals[key] = onceki_deger + " " + cell
             if sum(1 for a, b in zip(row, hdr_fold) if b and fold(a) == b) >= 3:
                 continue  # tekrar eden baslik satiri
-            sc, m2 = header_score(row)
-            if sc and "unvan" in m2 and all(len(c) < 40 for c in row if c)                     and not any(c.strip().isdigit() for c in row):
-                mapping, hdr_fold = m2, [fold(c) for c in row]  # tablo icinde yeni bir baslik blogu basliyor
-                continue
-            if any(fold(c).startswith("toplam") for c in row if c) and not vals.get("bolum"):
+            if any(re.fullmatch(r"(genel )?toplam( kadro.*)?[ :\d]*", fold(c)) for c in row if c):
                 continue  # TOPLAM satiri
-            if len(distinct) == 1 and len(row) > 2 and not vals.get("adet", "").strip().isdigit():
-                ctx_birim = next(iter(distinct))  # "TIP FAKULTESI" gibi bolum baslik satiri
+            # unvan basina sutun varsa dolu her sutun ayri bir kadrodur
+            kadrolar = [(k[len(KADRO):], to_int(v) or 1, vals.get(KADRO_DERECE + k[len(KADRO):]) or vals.get("derece", ""))
+                        for k, v in vals.items() if k.startswith(KADRO) and v]
+            if not (kadrolar or vals.get("unvan") or vals.get("adet") or vals.get("bolum") or vals.get("abd")):
                 continue
-            if not (vals.get("unvan") or vals.get("adet") or vals.get("bolum") or vals.get("abd")):
-                continue
-            birim = vals.get("birim") or ctx_birim
+            birim, bolum = vals.get("birim", ""), vals.get("bolum", "")
+            if not birim:
+                birim = ctx_birim
+            elif _BIRIM.search(fold(ctx_birim)) and not (bolum or vals.get("abd")) and not _BIRIM.search(fold(birim)):
+                birim, bolum = ctx_birim, birim  # birim ara baslikta, hucrede yalniz bolum/program var
             sartlar = vals.get("sart", "")
             aciklama = vals.get("aciklama", "")
-            ug = unvan_grup(vals.get("unvan"))
-            if not vals.get("unvan"):
-                vals["unvan"] = ctx_unvan
-                ug = unvan_grup(ctx_unvan) or unvan_grup(baslik)
+            if not kadrolar:
+                unvan = vals.get("unvan") or ctx_unvan
+                kadrolar = [(unvan, to_int(vals.get("adet")) or (1 if unvan else None), vals.get("derece", ""))]
             ftxt = fold(sartlar + " " + aciklama)
             ales_min = num(vals.get("ales")) if vals.get("ales") else (ales_from_text(ftxt) or doc_ales)
             dil_min = num(vals.get("dil")) if vals.get("dil") else (dil_from_text(ftxt) or doc_dil)
-            out.append({
-                "tablo_no": tno, "satir_no": sno, "pozisyon_no": vals.get("no", ""),
-                "birim": birim, "bolum": vals.get("bolum", ""), "anabilim_dali": vals.get("abd", ""),
-                "uzmanlik": vals.get("uzmanlik", ""), "unvan": vals.get("unvan", ""), "unvan_grup": ug,
-                "kadro_sayisi": to_int(vals.get("adet")) or (1 if vals.get("unvan") else None),
-                "derece": vals.get("derece", ""), "ales_puani": vals.get("ales", ""),
-                "ales_puan_turu": vals.get("ales_turu", ""), "yabanci_dil_puani": vals.get("dil", ""),
-                "ales_min": ales_min, "dil_min": dil_min, "sartlar": sartlar, "aciklama": aciklama,
-                "ham": dict(zip([h or f"kolon{i}" for i, h in enumerate(mapping)], row)),
-            })
+            ham = {}
+            for i, (key, cell) in enumerate(zip(mapping, row)):
+                ham[key if key and key not in ham else f"kolon{i}"] = cell
+            for unvan, adet, derece in kadrolar:
+                out.append({
+                    "tablo_no": tno, "satir_no": sno, "pozisyon_no": vals.get("no", ""),
+                    "birim": birim, "bolum": bolum, "anabilim_dali": vals.get("abd", ""),
+                    "uzmanlik": vals.get("uzmanlik", ""), "unvan": unvan,
+                    "unvan_grup": unvan_grup(unvan) or ("" if vals.get("unvan") else unvan_grup(baslik)),
+                    "kadro_sayisi": adet, "derece": derece, "ales_puani": vals.get("ales", ""),
+                    "ales_puan_turu": vals.get("ales_turu", ""), "yabanci_dil_puani": vals.get("dil", ""),
+                    "ales_min": ales_min, "dil_min": dil_min, "sartlar": sartlar, "aciklama": aciklama,
+                    "ham": ham,
+                })
     return out
 
 

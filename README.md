@@ -115,6 +115,7 @@ Sunucu varsayılan olarak yalnızca yerel makineden erişilebilir ve kimlik doğ
 |---|---|
 | `ilan_cek.py` | İlanları ve detaylarını çeker, `ilanlar.db`'ye yazar; sonunda kadro ayrıştırmayı çalıştırır |
 | `parse_kadro.py` | İlan tablolarından kadro satırlarını (`kadrolar` tablosu) çıkarır, şartları maddelere ayırır |
+| `test_parse_kadro.py` | Farklı tablo düzenleri için ayrıştırma testleri (`python -m unittest`) |
 | `server.py` | Web arayüzü + API (yalnızca standart kütüphane; Excel için `openpyxl`) |
 | `index.html` | Arayüz |
 | `requirements.txt` | Python bağımlılıkları |
