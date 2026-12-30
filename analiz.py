@@ -64,7 +64,7 @@ def _secim(secim):
             where.append(f"substr(i.yayin_tarihi, 1, 10) {op} ?")
             args.append(secim[alan])
     if secim.get("ilk_gorulme"):
-        where.append("i.ilk_gorulme >= ?")
+        where.append("i.ilk_gorulme >= ? AND i.id > 0")  # arsivden eklenen eski ilanlar yeni sayilmaz
         args.append(secim["ilk_gorulme"])
     return where, args
 

@@ -62,6 +62,9 @@ class Analiz(unittest.TestCase):
         analiz.ayar_yaz(self.db, {"otomatik": True})
         self.assertEqual(analiz.otomatik_sirala(self.db), 0)
         self.db.execute("UPDATE ilanlar SET ilk_gorulme=strftime('%Y-%m-%dT%H:%M:%S+00:00','now')")
+        self.db.execute("INSERT INTO ilanlar (id, baslik, kurum, icerik_html, yayin_tarihi, ilk_gorulme) SELECT -5, 'Arşiv', kurum, "
+                        "icerik_html, yayin_tarihi, ilk_gorulme FROM ilanlar WHERE id=1")
+        parse_all(self.db)
         self.assertEqual(analiz.otomatik_sirala(self.db), 2)  # arastirma gorevlisi varsayilan secimde yok
 
     def test_gecersiz_ayar(self):

@@ -327,7 +327,7 @@ def make_handler(db_path, scraper):
                   "MAX(son_gorulme) son FROM ilanlar")
         k = query("SELECT COUNT(*) n FROM kadrolar k JOIN ilanlar i ON i.id=k.ilan_id WHERE " + GECERLI_KADRO)
         dun = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
-        y = query("SELECT COUNT(*) n FROM ilanlar WHERE ilk_gorulme >= ?", (dun,))
+        y = query("SELECT COUNT(*) n FROM ilanlar WHERE ilk_gorulme >= ? AND id > 0", (dun,))
         c = son_calisma()
         return {"ilan": i[0]["n"] if i else 0, "aktif_ilan": i[0]["aktif"] if i else 0,
                 "aktif_kadro": k[0]["n"] if k else 0, "yeni_24s": y[0]["n"] if y else 0,
