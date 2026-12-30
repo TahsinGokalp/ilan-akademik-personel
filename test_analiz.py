@@ -156,6 +156,27 @@ class Arsiv(unittest.TestCase):
         self.assertEqual(arsiv_cek.universite_dosyalari(h, "https://x/2026/11/20261106-4.htm"),
                          [("BOĞAZİÇİ ÜNİVERSİTESİ REKTÖRLÜĞÜ", "https://x/2026/11/20261106-4-3.pdf")])
 
+    def test_kurum_adlari_iki_kaynakta_eslesir(self):
+        k = arsiv_cek.kurum_anahtari
+        for a, b in (("KIRŞEHİR AHİ ÜNİVERSİTESİ REKTÖRLÜĞÜ", "KIRŞEHİR AHİ EVRAN ÜNİVERSİTESİ REKTÖRLÜĞÜ"),
+                     ("EGE ÜNİVERSİTESİ REKTÖRLÜĞÜ", "İZMİR EGE ÜNİVERSİTESİ REKTÖRLÜĞÜ"),
+                     ("MİLLÎ SAVUNMA ÜNİVERSİTESİ REKTÖRLÜĞÜ", "MSB MİLLİ SAVUNMA ÜNİVERSİTESİ (MSÜ) REKTÖRLÜĞÜ"),
+                     ("MUĞLA SITKI KOÇMAN ÜNİVERSİTESİ REKTÖRLÜĞÜ", "MUĞLA SITKI KOÇMAN ÜNİVERSİTESİ")):
+            self.assertEqual(k(a), k(b))
+        self.assertNotEqual(k("İSTANBUL ÜNİVERSİTESİ REKTÖRLÜĞÜ"), k("İSTANBUL KÜLTÜR ÜNİVERSİTESİ REKTÖRLÜĞÜ"))
+
+    def test_mukerrer_sonradan_cikarilir(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = baglan(d + "/t.db")
+            ekle = "INSERT INTO ilanlar (id, baslik, kurum, resmi_gazete_tarihi) VALUES (?,?,?,?)"
+            db.execute(ekle, (5, "a", "İZMİR EGE ÜNİVERSİTESİ REKTÖRLÜĞÜ", "06.11.2026"))
+            for i, gun in ((-1, "2026-11-06"), (-2, "2026-11-07")):
+                db.execute(ekle, (i, "EGE ÜNİVERSİTESİ REKTÖRLÜĞÜ ilanı", "EGE ÜNİVERSİTESİ REKTÖRLÜĞÜ", "x"))
+                db.execute("INSERT INTO arsiv_dosyalari VALUES (?,?,'EGE ÜNİVERSİTESİ REKTÖRLÜĞÜ','eklendi',?,1,'t',NULL)", (str(i), gun, i))
+            self.assertEqual((arsiv_cek.esitle(db), arsiv_cek.esitle(db)), (1, 0))
+            self.assertEqual(db.execute("SELECT id, kurum FROM ilanlar WHERE id<0").fetchall(), [(-2, "İZMİR EGE ÜNİVERSİTESİ REKTÖRLÜĞÜ")])
+            db.close()
+
     def test_okunan_pdf_ilana_donusur(self):
         with tempfile.TemporaryDirectory() as d:
             db = baglan(d + "/t.db")
