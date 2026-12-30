@@ -95,6 +95,13 @@ Bölümleri listeden toplu seçip özel şartlarını görmek ve dışa aktarmak
 ### İlanlar
 Tüm ilanlar; başlık, kurum, ilan metni ve ilan numarasında arama; il/kurum/kategori/aktif-arşiv filtreleri. Bir ilana tıklayınca ilan metni orijinal tablolarıyla açılır ("Düz metin göster" ile metin görünümü).
 
+### Analiz
+İlan şartlarının ne kadar özelleştiğini ve ilgili birimde çalışan akademisyenlerin profilleriyle örtüşüp örtüşmediğini incelemek için. [Aşağıda](#ilan-kişi-analizi) anlatılır.
+- **İnceleme:** şartlar, yapay zekâ değerlendirmesi, adaylar ve kanıt alıntıları; kendi kararınız ayrı kaydedilir. "Önce ben karar vereyim" açıkken yapay zekâ sonucu karardan önce gösterilmez.
+- **Sonuçlar:** ünvan ve üniversiteye göre oranlar, yapay zekâ ile kararların uyumu (Cohen kappa), adsız ve adlı CSV.
+- **Kadro seç:** ünvan, üniversite ve tarihe göre ya da rastgele seçim. Tek kadro "Kadrolar" sekmesinden, tek ilan ilan penceresinden eklenir.
+- **Ayarlar:** yeni ilanları kendiliğinden ekleme ve günlük sınırlar.
+
 ## Komut satırı
 
 ```bash
@@ -122,7 +129,9 @@ Sunucu varsayılan olarak yalnızca yerel makineden erişilebilir ve kimlik doğ
 | `ilan_cek.py` | İlanları ve detaylarını çeker, `ilanlar.db`'ye yazar; sonunda kadro ayrıştırmayı çalıştırır |
 | `parse_kadro.py` | İlan tablolarından kadro satırlarını (`kadrolar` tablosu) çıkarır, şartları maddelere ayırır |
 | `veritabani.py` | Veritabanı şeması, eski veritabanını yükseltme, aylık kopya |
-| `test_parse_kadro.py`, `test_toplama.py` | Ayrıştırma ve veri toplama testleri (`python -m unittest`) |
+| `arsiv_cek.py` | Geçmiş ilanları Resmî Gazete ilan arşivinden ekler |
+| `analiz.py`, `akademisyen.py`, `yapay_zeka.py` | İlan-kişi analizi: kurallar, aday toplama, değerlendirme |
+| `test_*.py` | Testler (`python -m unittest`) |
 | `server.py` | Web arayüzü + API (yalnızca standart kütüphane; Excel için `openpyxl`) |
 | `index.html` | Arayüz |
 | `requirements.txt` | Python bağımlılıkları |
@@ -146,6 +155,41 @@ Site bir Angular uygulaması: sayfa açılırken ilan verisini kendi servisinden
 
 ### İptal ve düzeltme ilanları
 Bu ilanlar, metindeki Resmî Gazete tarihi ve kurum adıyla asıl ilana bağlanır (`ilan_iliskileri`). Kadro numarası ve ünvanı tutan asıl kadro `iptal` ya da `duzeltildi` olur; böylece aynı kadro iki kez sayılmaz. Asıl ilan veritabanında yoksa bağ kurulmaz. Kadro numarası verilmemişse aynı günkü bütün ilanlara bağlanabilir.
+
+## Geçmiş ilanlar
+
+Yayından kalkan ilanlara ilan.gov.tr'den ulaşılamaz. Aynı ilanlar Resmî Gazete'nin "Çeşitli İlanlar" bölümünde kurum başına bir PDF olarak durur:
+
+```bash
+python arsiv_cek.py --bas 2026-01-01 --son 2026-11-30   # kesilirse aynı komutla sürer
+python yapay_zeka.py oku                                # taranmış ya da tablosu bozuk PDF'ler (günlük sınırla)
+python arsiv_cek.py --okunanlar                         # okunanları ilanlara ekler
+```
+
+- Büyük üniversitelerin PDF'lerinin önemli bir bölümü taranmış görüntüdür. Bunlar okunmadan yapılan sayımlar yanlı olur; `arsiv_dosyalari` tablosu her PDF'in durumunu tutar.
+- Yapay zekâyla okunan ilanın metninde bu belirtilir. Araştırmada kullanmadan önce bir örneklemini PDF ile karşılaştırın.
+- Arşiv ilanlarının `id` değeri eksidir, `kaynak` alanı "Resmî Gazete arşivi"dir.
+
+## İlan-kişi analizi
+
+```bash
+python akademisyen.py                # sıradaki kadroların birimindeki akademisyenler (YÖK Akademik)
+python yapay_zeka.py eslestir        # değerlendirme (Claude Code CLI: `claude`)
+```
+
+1. **Aday toplama:** Kadronun birimi YÖK Akademik'te bulunur; kadroya başvurabilecek ünvandakilerin öğrenim, tez, yayın ve proje başlıkları okunur. Sayfalar tarayıcıda yavaşça gezilir; sitenin servisine doğrudan istek gönderilmez, gizli profiller ve iletişim bilgileri alınmaz.
+2. **Değerlendirme:** Yapay zekâ şartları genel / alan / dar diye ayırır, özelleşme düzeyi (0-3), aday başına uyum (0-100) ve sonuç (sahipli / sahipsiz / belirsiz) verir. Adlar gönderilmez. Kanıt alıntılarının profilde geçtiği kodla denetlenir.
+3. **Karar:** Araştırmacının kararı yapay zekânınkinin yanına ayrı yazılır.
+
+`ILAN_AI_MODEL` (varsayılan `sonnet`) ve `ILAN_AI_KOMUT` (varsayılan `claude`) ile değiştirilebilir. Arayüz sıraya kadro eklediğinde veritabanının yanına `analiz.istek` dosyasını bırakır; komutları bu dosyayı izleyen bir zamanlayıcıyla çalıştırabilirsiniz.
+
+**Sınırlar**
+- Örtüşme, ilanın o kişi için açıldığını ya da bir usulsüzlüğü kanıtlamaz. Bir birimde o alanda tek kişinin çalışması da aynı sonucu verir.
+- Yalnız aynı birimde çalışanlar aranır. Başka kurumdan ya da kadrosuz adaylar görülmez; bu yüzden "sahipsiz" sonucu kesin değildir.
+- Profil bugünkü hâliyle okunur. Eski ilanlarda kişi bu arada ünvan değiştirmiş olabilir ve aday listesine girmez.
+- Araştırma ve öğretim görevlisi kadrolarında aday aranmaz.
+
+**Kişisel veri:** Analiz kişi adı içerir. Veritabanını ve adlı CSV'yi paylaşmayın, arayüzü güvenmediğiniz ağa açmayın; kurumunuzun etik kurul ve KVKK gereklerine uyun.
 
 ## Veritabanı
 

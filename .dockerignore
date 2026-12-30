@@ -2,6 +2,9 @@
 !requirements.txt
 !ilan_cek.py
 !parse_kadro.py
+!arsiv_cek.py
+!akademisyen.py
+!analiz.py
 !veritabani.py
 !server.py
 !index.html

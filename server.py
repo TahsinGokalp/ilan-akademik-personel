@@ -9,6 +9,8 @@ Sadece standart kutuphane kullanir.
 Ayarlar ortam degiskeniyle de verilebilir: ILAN_DB, ILAN_HOST, ILAN_PORT, ILAN_OTOMATIK.
 """
 import argparse
+import csv
+import io
 import json
 import os
 import re
@@ -22,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import analiz
 from parse_kadro import fold, sart_maddeleri
 from veritabani import baglan
 
@@ -197,7 +200,8 @@ def make_handler(db_path, scraper):
         rows = query(
             "SELECT k.id, k.ilan_id, k.pozisyon_no, k.birim, k.bolum, k.anabilim_dali, k.uzmanlik, k.unvan, "
             "k.unvan_grup, k.kadro_sayisi, k.derece, k.ales_puani, k.ales_puan_turu, k.yabanci_dil_puani, "
-            "k.ales_min, k.dil_min, k.sartlar, k.aciklama, i.kurum, i.il, i.yayin_tarihi, k.durum, "
+            "k.ales_min, k.dil_min, k.sartlar, k.aciklama, i.kurum, i.il, i.yayin_tarihi, k.durum, k.anahtar, "
+            "(SELECT a.durum FROM analizler a WHERE a.kadro_anahtar = k.anahtar) analiz, "
             f"NOT {YAYINDA_I} AS arsivlendi, "
             f"i.baslik ilan_baslik, i.url {base} ORDER BY {order} LIMIT ? OFFSET ?",
             args + [PAGE_SIZE, (page - 1) * PAGE_SIZE])
@@ -263,7 +267,6 @@ def make_handler(db_path, scraper):
 
     def build_xlsx(rapor):
         """sartlar_raporu ciktisini iki sayfalik Excel dosyasina (bytes) cevirir."""
-        import io
         from openpyxl import Workbook
         from openpyxl.styles import Alignment, Font, PatternFill
         from openpyxl.utils import get_column_letter
@@ -324,7 +327,7 @@ def make_handler(db_path, scraper):
                   "MAX(son_gorulme) son FROM ilanlar")
         k = query("SELECT COUNT(*) n FROM kadrolar k JOIN ilanlar i ON i.id=k.ilan_id WHERE " + GECERLI_KADRO)
         dun = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
-        y = query("SELECT COUNT(*) n FROM ilanlar WHERE ilk_gorulme >= ?", (dun,))
+        y = query("SELECT COUNT(*) n FROM ilanlar WHERE ilk_gorulme >= ? AND id > 0", (dun,))
         c = son_calisma()
         return {"ilan": i[0]["n"] if i else 0, "aktif_ilan": i[0]["aktif"] if i else 0,
                 "aktif_kadro": k[0]["n"] if k else 0, "yeni_24s": y[0]["n"] if y else 0,
@@ -332,6 +335,79 @@ def make_handler(db_path, scraper):
                 "durum": "cekiliyor" if scraper.running
                          else "hata" if c and c["durum"] != "tamam" else "hazir",
                 "sorun": c["mesaj"] or c["durum"] if c and c["durum"] != "tamam" else ""}
+
+    def analiz_db():
+        con = baglan(db_path)
+        con.row_factory = sqlite3.Row
+        con.create_function("tr_sade", 1, analiz.sade, deterministic=True)
+        return con
+
+    def istek_birak():
+        """Analizi calistiran zamanlayiciya 'sirada is var' isareti (bkz. README)."""
+        (Path(db_path).resolve().parent / "analiz.istek").touch()
+
+    def analiz_get(yol, q):
+        """/api/analiz/... GET istekleri; (kod, govde) dondurur."""
+        con = analiz_db()
+        try:
+            if yol == "ayarlar":
+                return 200, analiz.ayarlar(con)
+            if yol == "liste":
+                return 200, analiz.liste(con, q)
+            if yol == "istatistik":
+                return 200, analiz.istatistik(con)
+            if yol.isdigit():
+                a = analiz.ayrinti(con, int(yol))
+                return (200, a) if a else (404, {"hata": "bulunamadi"})
+            return 404, {"hata": "yok"}
+        finally:
+            con.close()
+
+    def analiz_csv(adsiz):
+        con = analiz_db()
+        try:
+            f = io.StringIO()
+            w = csv.writer(f, delimiter=";")
+            # '=' gibi isaretle baslayan metni Excel formul saymasin
+            guvenli = lambda v: "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v
+            w.writerows([[guvenli(v) for v in satir] for satir in analiz.disa_aktar(con, adsiz)])
+            return f.getvalue().encode("utf-8-sig")
+        finally:
+            con.close()
+
+    def analiz_post(yol, v):
+        con = analiz_db()
+        try:
+            if yol == "ayarlar":
+                analiz.ayar_yaz(con, v)
+                return 200, analiz.ayarlar(con)
+            if yol == "say":
+                return 200, {"uyan": len(analiz.secilenler(con, v.get("secim") or {}))}
+            if yol == "ekle":
+                n = analiz.siraya_al(con, v.get("secim") or {}, rastgele=max(0, int(v.get("rastgele") or 0)))
+                if n:
+                    istek_birak()
+                return 200, {"eklenen": n}
+            m = re.fullmatch(r"(\d+)/(karar|kisi|yeniden|cikar)", yol)
+            if not m or not con.execute("SELECT 1 FROM analizler WHERE id=?", (int(m[1]),)).fetchone():
+                return 404, {"hata": "bulunamadi"}
+            a_id = int(m[1])
+            if m[2] == "karar":
+                analiz.karar_yaz(con, a_id, v)
+            elif m[2] == "kisi":
+                analiz.kisi_ekle(con, a_id, v.get("ad"), v.get("url"))
+            elif m[2] == "yeniden":
+                analiz.yeniden(con, a_id)
+                istek_birak()
+            else:
+                analiz.cikar(con, a_id)
+                return 200, {"tamam": True}
+            return 200, analiz.ayrinti(con, a_id)
+        except (ValueError, TypeError, AttributeError) as e:
+            con.rollback()
+            return 400, {"hata": str(e)}
+        finally:
+            con.close()
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -353,6 +429,12 @@ def make_handler(db_path, scraper):
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             if u.path in ("/", "/index.html"):
                 return self.send(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
+            if u.path == "/api/analiz/disa.csv":
+                adsiz = q.get("adsiz") != "0"
+                return self.send(200, analiz_csv(adsiz), "text/csv; charset=utf-8",
+                                 filename="analiz-adsiz.csv" if adsiz else "analiz-adli.csv")
+            if u.path.startswith("/api/analiz/"):
+                return self.send(*analiz_get(u.path[len("/api/analiz/"):], q))
             if u.path == "/api/durum":
                 return self.send(200, scraper.status())
             if u.path == "/saglik":
@@ -426,13 +508,18 @@ def make_handler(db_path, scraper):
 
         def do_POST(self):
             path = urlparse(self.path).path
-            if path not in ("/api/cek", "/api/sartlar", "/api/sartlar.xlsx"):
+            analiz_yolu = path[len("/api/analiz/"):] if path.startswith("/api/analiz/") else None
+            if analiz_yolu and "application/json" not in (self.headers.get("Content-Type") or ""):
+                return self.send(415, {"hata": "application/json gerekli"})  # baska siteden form gonderimini engeller
+            if not analiz_yolu and path not in ("/api/cek", "/api/sartlar", "/api/sartlar.xlsx"):
                 return self.send(404, {"hata": "yok"})
             n = int(self.headers.get("Content-Length") or 0)
             try:
                 body = json.loads(self.rfile.read(n) or b"{}")
             except ValueError:
                 body = {}
+            if analiz_yolu:
+                return self.send(*analiz_post(analiz_yolu, body if isinstance(body, dict) else {}))
             if path == "/api/sartlar":
                 return self.send(200, sartlar_raporu(body if isinstance(body, dict) else {}))
             if path == "/api/sartlar.xlsx":
