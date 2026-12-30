@@ -1,0 +1,18 @@
+services:
+  ilanlar:
+    build: .
+    image: ilan-akademik-personel:latest
+    restart: unless-stopped
+    init: true
+    environment:
+      - TZ=Europe/Istanbul
+      # Her gün bu saatte çeker; boş bırakılırsa yalnızca arayüzdeki düğmeyle
+      - ILAN_OTOMATIK=07:30
+    volumes:
+      - ilan-veri:/data
+    # Kimlik doğrulama yok: yalnızca bu makineden erişilir
+    ports:
+      - 127.0.0.1:8000:8000
+
+volumes:
+  ilan-veri:

@@ -4,6 +4,9 @@ Sadece standart kutuphane kullanir.
 
     python server.py                 # http://127.0.0.1:8000
     python server.py --port 9000 --db ilanlar.db
+    python server.py --otomatik 07:30   # her gun 07:30'da kendiliginden ceker
+
+Ayarlar ortam degiskeniyle de verilebilir: ILAN_DB, ILAN_HOST, ILAN_PORT, ILAN_OTOMATIK.
 """
 import argparse
 import json
@@ -12,6 +15,8 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -33,8 +38,9 @@ LIST_COLS = ("id, ilan_no, baslik, kurum, il, yayin_tarihi, resmi_gazete_tarihi,
 class Scraper:
     """ilan_cek.py'yi arka planda calistirir, ciktisini biriktirir."""
 
-    def __init__(self, db):
+    def __init__(self, db, otomatik=None):
         self.db = db
+        self.otomatik = otomatik  # gunluk otomatik cekme saati (time) ya da None
         self.lock = threading.Lock()
         self.running = False
         self.log = []
@@ -69,7 +75,54 @@ class Scraper:
             self.running = False
 
     def status(self):
-        return {"running": self.running, "returncode": self.returncode, "log": self.log[-200:]}
+        return {"running": self.running, "returncode": self.returncode, "log": self.log[-200:],
+                "otomatik": self.otomatik.strftime("%H:%M") if self.otomatik else None}
+
+
+def saat(text):
+    """'07:30' -> time; bos metin otomatik cekmeyi kapatir."""
+    if not text:
+        return None
+    try:
+        return datetime.strptime(text, "%H:%M").time()
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"saat SS:DD biciminde olmali: {text!r}") from None
+
+
+def son_planli(simdi, at):
+    """Gunluk 'at' saatinin simdi'den onceki (ya da ona esit) son gerceklesmesi."""
+    t = datetime.combine(simdi.date(), at)
+    return t if t <= simdi else t - timedelta(days=1)
+
+
+def son_cekme(db_path):
+    """Listenin en son basariyla cekildigi an (yerel saat) ya da None."""
+    if not Path(db_path).exists():
+        return None
+    con = sqlite3.connect(db_path)
+    try:
+        v = con.execute("SELECT MAX(son_gorulme) FROM ilanlar").fetchone()[0]
+    except sqlite3.OperationalError:  # tablo henuz yok
+        return None
+    finally:
+        con.close()
+    return datetime.fromisoformat(v).astimezone().replace(tzinfo=None) if v else None
+
+
+def zamanlayici(scraper):
+    """Planli saat gectigi halde cekilmemisse ceker; kapaliyken kacan gun acilista telafi edilir.
+    Basarisiz cekme ayni gun icinde kendiliginden tekrarlanmaz."""
+    son_deneme = None
+    while True:
+        try:
+            plan = son_planli(datetime.now(), scraper.otomatik)
+            son = max((t for t in (son_deneme, son_cekme(scraper.db)) if t), default=None)
+            if son is None or son < plan:
+                son_deneme = datetime.now()
+                scraper.start(False)
+        except Exception as e:  # noqa: BLE001 - zamanlayici tek hatayla durmasin
+            print(f"Zamanlayici hatasi: {e}", file=sys.stderr, flush=True)
+        time.sleep(60)
 
 
 def make_handler(db_path, scraper):
@@ -252,6 +305,18 @@ def make_handler(db_path, scraper):
         wb.save(buf)
         return buf.getvalue()
 
+    def ozet():
+        """Gosterge panelleri icin kucuk ozet."""
+        i = query("SELECT COUNT(*) n, COALESCE(SUM(arsivlendi=0), 0) aktif, MAX(son_gorulme) son FROM ilanlar")
+        k = query("SELECT COUNT(*) n FROM kadrolar k JOIN ilanlar i ON i.id=k.ilan_id WHERE i.arsivlendi=0")
+        dun = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+        y = query("SELECT COUNT(*) n FROM ilanlar WHERE ilk_gorulme >= ?", (dun,))
+        return {"ilan": i[0]["n"] if i else 0, "aktif_ilan": i[0]["aktif"] if i else 0,
+                "aktif_kadro": k[0]["n"] if k else 0, "yeni_24s": y[0]["n"] if y else 0,
+                "son_cekme": i[0]["son"] if i else None,
+                "durum": "cekiliyor" if scraper.running
+                         else "hata" if scraper.returncode not in (None, 0) else "hazir"}
+
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -274,6 +339,10 @@ def make_handler(db_path, scraper):
                 return self.send(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
             if u.path == "/api/durum":
                 return self.send(200, scraper.status())
+            if u.path == "/saglik":
+                return self.send(200, {"durum": "ok"})
+            if u.path == "/api/ozet":
+                return self.send(200, ozet())
             if u.path == "/api/filtreler":
                 col = lambda c: [r["v"] for r in query(
                     f"SELECT DISTINCT {c} AS v FROM ilanlar WHERE {c} IS NOT NULL AND {c}!='' "
@@ -352,13 +421,19 @@ def make_handler(db_path, scraper):
 
 
 def main():
+    env = os.environ.get
     ap = argparse.ArgumentParser()
-    ap.add_argument("--db", default=str(ROOT / "ilanlar.db"))
-    ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--db", default=env("ILAN_DB") or str(ROOT / "ilanlar.db"))
+    ap.add_argument("--host", default=env("ILAN_HOST") or "127.0.0.1")
+    ap.add_argument("--port", type=int, default=env("ILAN_PORT") or 8000)
+    ap.add_argument("--otomatik", type=saat, default=env("ILAN_OTOMATIK") or None, metavar="SS:DD",
+                    help="her gun bu saatte ilanlari cek (varsayilan: kapali)")
     a = ap.parse_args()
-    srv = ThreadingHTTPServer((a.host, a.port), make_handler(a.db, Scraper(a.db)))
-    print(f"Arayuz: http://{a.host}:{a.port}  (durdurmak icin Ctrl+C)")
+    scraper = Scraper(a.db, a.otomatik)
+    srv = ThreadingHTTPServer((a.host, a.port), make_handler(a.db, scraper))
+    if a.otomatik:
+        threading.Thread(target=zamanlayici, args=(scraper,), daemon=True).start()
+    print(f"Arayuz: http://{a.host}:{a.port}  (durdurmak icin Ctrl+C)", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

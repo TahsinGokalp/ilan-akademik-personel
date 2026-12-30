@@ -26,6 +26,51 @@ python server.py
 
 Sonraki günlerde aynı düğmeye basmanız yeterli: yeni ilanlar eklenir, eskiler silinmez.
 
+## Docker ile çalıştırma
+
+```bash
+docker compose up -d --build
+```
+
+Arayüz <http://127.0.0.1:8000> adresinde açılır. Veritabanı `ilan-veri` adlı Docker biriminde kalıcıdır. İlanlar ilk açılışta, sonra her gün 07:30'da kendiliğinden çekilir.
+
+| Değişken | Açıklama | Docker'daki değer |
+|---|---|---|
+| `ILAN_OTOMATIK` | Günlük otomatik çekme saati (`SS:DD`); boşsa kapalı | `07:30` |
+| `TZ` | Saat dilimi | `Europe/Istanbul` |
+| `ILAN_DB` | Veritabanı yolu | `/data/ilanlar.db` |
+| `ILAN_HOST`, `ILAN_PORT` | Dinlenen adres ve port | `0.0.0.0`, `8000` |
+
+Kapsayıcı içinde `0.0.0.0` dinlenir; dışarıya açılmasını `docker-compose.yml` içindeki `127.0.0.1:8000:8000` satırı engeller. Kendi ağınızda kullanacaksanız bu adresi yalnızca güvendiğiniz bir ağ için değiştirin: kimlik doğrulama yoktur.
+
+### Gösterge paneli
+
+`GET /api/ozet` küçük bir özet döndürür; `GET /saglik` sağlık denetimi içindir. [Homepage](https://gethomepage.dev) örneği:
+
+```yaml
+- Akademik İlanlar:
+    href: http://localhost:8000/
+    icon: mdi-school
+    widget:
+      type: customapi
+      url: http://localhost:8000/api/ozet
+      refreshInterval: 60000
+      mappings:
+        - field: aktif_ilan
+          label: Aktif ilan
+          format: number
+        - field: aktif_kadro
+          label: Kadro satırı
+          format: number
+        - field: yeni_24s
+          label: Yeni (24 sa)
+          format: number
+        - field: son_cekme
+          label: Son çekme
+          format: relativeDate
+          locale: tr
+```
+
 ## Arayüz
 
 Üç sekme vardır.
@@ -59,6 +104,7 @@ python ilan_cek.py --db x.db    # farklı veritabanı dosyası
 
 python parse_kadro.py --rapor   # kadro tablolarını yeniden ayrıştır + özet rapor
 python server.py --port 9000    # farklı port (varsayılan 8000)
+python server.py --otomatik 07:30  # her gün 07:30'da kendiliğinden çek
 ```
 
 Sunucu varsayılan olarak yalnızca yerel makineden erişilebilir ve kimlik doğrulaması yoktur; `--host 0.0.0.0` ile ağa **açmayın**.
@@ -72,6 +118,7 @@ Sunucu varsayılan olarak yalnızca yerel makineden erişilebilir ve kimlik doğ
 | `server.py` | Web arayüzü + API (yalnızca standart kütüphane; Excel için `openpyxl`) |
 | `index.html` | Arayüz |
 | `requirements.txt` | Python bağımlılıkları |
+| `Dockerfile`, `docker-compose.yml` | Docker ile çalıştırma |
 | `ilanlar.db` | Veritabanı (ilk çekmede oluşur, git'e girmez) |
 
 ## Nasıl çalışır?
