@@ -138,6 +138,7 @@ EK_SUTUNLAR = {
     "siteden_kalkma": "TEXT",  # listede ilk kez gorulmedigi cekmenin zamani (UTC); yayindaysa NULL
     "son_kontrol": "TEXT",     # metnin siteyle son karsilastirildigi zaman (UTC)
     "tur": "TEXT",             # ilan | iptal | duzeltme
+    "ayristirma_sorunu": "TEXT",  # kadro tablosu eksik okunduysa neyin eksik oldugu
 }
 
 

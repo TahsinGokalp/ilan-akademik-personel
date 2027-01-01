@@ -193,7 +193,7 @@
     <select id="il"><option value="">Tüm iller</option></select>
     <select id="kurum"><option value="">Tüm kurumlar</option></select>
     <select id="kategori"><option value="">Tüm kategoriler</option></select>
-    <select id="arsiv"><option value="">Hepsi</option><option value="0">Yayında olanlar</option><option value="1">Siteden kalkanlar</option></select>
+    <select id="arsiv"><option value="">Hepsi</option><option value="0">Yayında olanlar</option><option value="1">Siteden kalkanlar</option><option value="sorunlu">Kadroları eksik okunanlar</option></select>
     <select id="sirala"><option value="yeni">En yeni</option><option value="eski">En eski</option><option value="kurum">Kuruma göre</option><option value="goruntulenme">En çok görüntülenen</option></select>
   </div>
   <div class="sub" id="count" style="margin-bottom:8px"></div>
@@ -259,7 +259,7 @@ async function load(){
     <div class="item" data-id="${i.id}"><b>${esc(i.baslik)}</b>
     <div class="meta"><span>${esc(i.kurum)}</span><span>${esc(i.il)}</span><span>${fmt(i.yayin_tarihi)}</span>
     ${i.alt_kategori?`<span class="tag">${esc(i.alt_kategori)}</span>`:''}${i.id<0?'<span class="tag">Resmî Gazete arşivi</span>':''}${turEt(i.tur)}${i.arsivlendi?'<span class="tag arsiv">siteden kalktı</span>':''}
-    <span>${i.goruntulenme??0} görüntülenme</span></div></div>`).join(''):'<div class="empty">Sonuç yok.</div>';
+    <span>${i.goruntulenme??0} görüntülenme</span></div>${i.ayristirma_sorunu?`<div class="supheli">Eksik okundu: ${esc(i.ayristirma_sorunu)}</div>`:''}</div>`).join(''):'<div class="empty">Sonuç yok.</div>';
 }
 
 let cur=null,showHtml=true;
@@ -275,7 +275,7 @@ async function open_(id){
   const rows=[['İlan no',cur.ilan_no],['Kurum',cur.kurum],['İl / İlçe',[cur.il,cur.ilce].filter(Boolean).join(' / ')],
     ['Kategori',cur.kategori],['Yayın',fmt(cur.yayin_tarihi)],['Resmî Gazete',cur.resmi_gazete_tarihi],
     ['Görüntülenme',cur.goruntulenme],['Durum',cur.arsivlendi?'Siteden kalktı'+(cur.siteden_kalkma?' ('+fmt(cur.siteden_kalkma)+')':''):'Yayında'],
-    ['İlk görülme',fmt(cur.ilk_gorulme)],['Son görülme',fmt(cur.son_gorulme)],['Metin kontrolü',fmt(cur.son_kontrol)]];
+    ['İlk görülme',fmt(cur.ilk_gorulme)],['Son görülme',fmt(cur.son_gorulme)],['Metin kontrolü',fmt(cur.son_kontrol)],['Eksik okunan',cur.ayristirma_sorunu]];
   $('dGrid').innerHTML=rows.filter(r=>r[1]).map(r=>`<span>${r[0]}</span><span>${esc(r[1])}</span>`).join('');
   $('dIliski').innerHTML=(cur.iliskiler||[]).map(r=>`<div>${r.yon==='hedef'?(r.tur==='iptal'?'İptal ettiği ilan':'Düzelttiği ilan'):(r.tur==='iptal'?'İptal ilanı':'Düzeltme ilanı')}: <a href="#" data-id="${r.id}">${esc(r.baslik)} (${fmt(r.yayin_tarihi)})</a></div>`).join('');
   const v=cur.surumler||[];
@@ -329,7 +329,7 @@ async function loadKadro(){
   $('klist').innerHTML=d.kadrolar.length?d.kadrolar.map(k=>{
     const yer=[k.birim,k.bolum,k.anabilim_dali].filter((v,i,a)=>v&&a.indexOf(v)===i).join(' › ');
     const sart=[k.uzmanlik&&('Uzmanlık: '+k.uzmanlik),k.sartlar,k.aciklama].filter(Boolean).join('\n\n');
-    return `<div class="kd"><h3>${esc(yer||'(birim belirtilmemiş)')}</h3>
+    return `<div class="kd"><h3>${esc(yer||'(birim okunamadı, ilana bakın)')}</h3>
     <div class="meta"><span class="tag big">${esc(k.unvan_grup||k.unvan)}</span>
       <span class="tag">${k.kadro_sayisi??'?'} kadro</span>
       ${k.derece?`<span class="tag">Derece ${esc(k.derece)}</span>`:''}

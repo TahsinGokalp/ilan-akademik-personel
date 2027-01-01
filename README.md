@@ -213,6 +213,7 @@ WHERE k.unvan_grup = 'Öğretim Görevlisi' AND (k.ara LIKE '%isletme%' OR k.ara
 
 ## Bilinen sınırlar
 
+- Tablosu eksik okunan ilanlar (birimi, ünvanı, adedi ya da şartı olmayan, sütunu kayan) kendiliğinden işaretlenir: "İlanlar" sekmesinde **Kadroları eksik okunanlar** filtresi ya da `python parse_kadro.py --rapor`.
 - Tablo başlıkları üniversiteden üniversiteye değişir; başlıklar eş anlamlı sözcüklerle eşlenir. Yeni bir düzen yanlış ayrışırsa `python parse_kadro.py --rapor` ile kontrol edin; ham satır `ham_json`'da saklanır.
 - Kadro bilgisi tabloda değil düz metinde yazılmış ilanlar ayrıştırılamaz.
 - Kadroların bir kısmında tabloda şart sütunu yoktur; genel şartlar ilan metnindedir (arayüzde "ilan" bağlantısı).
