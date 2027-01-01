@@ -455,9 +455,10 @@ $('aGorunum').onclick=e=>{const b=e.target.closest('button');if(!b||!birak())ret
   for(const [g,id] of [['incele','aIncele'],['sonuc','aSonuclar'],['sec','aSec'],['ayar','aAyar']])$(id).hidden=g!==aS.gorunum;aAc()};
 const birak=()=>!aS.kirli||confirm('Kaydedilmemiş kararın var. Kaydetmeden devam edilsin mi?')&&((aS.kirli=false),true);
 
-async function aListele(){
+async function aListele(kal=false){
   const p=new URLSearchParams({durum:aS.durum,sayfa:aS.sayfa,q:$('aq').value,sonuc:$('aKor').checked?'':$('aSonuc').value});
   const d=await api('/api/analiz/liste?'+p),s=d.sayilar,kor=$('aKor').checked;
+  aS.ids=d.analizler.map(a=>a.id);aS.toplam=d.toplam;
   $('aSonuc').disabled=kor;
   $('aDurum').innerHTML=[['incele','İncelenecek'],['biten','Karar verilen'],['bekleyen','Sırada'],['hata','Başarısız']].filter(([k])=>k!=='hata'||s.hata)
     .map(([k,t])=>`<button data-d="${k}" aria-pressed="${k===aS.durum}">${t} <span class="n">${s[k]}</span></button>`).join('');
@@ -465,7 +466,9 @@ async function aListele(){
   $('aListe').innerHTML=d.analizler.map(a=>`<button data-id="${a.id}" aria-current="${a.id===aS.id}"><b>${esc(yerMetni(a))}</b><span class="sub">${esc(a.kurum)}</span>
     <span class="meta"><span class="tag">${esc(a.unvan_grup)}</span>${a.elle_sonuc?`<span class="tag">Karar: ${SONUC[a.elle_sonuc]}</span>`:''}${kor||a.ozellestirme==null?'':`<span class="n">Düzey ${a.ozellestirme}</span><span>${SONUC[a.sonuc]}</span>${a.uyum!=null?`<span class="n">Uyum ${a.uyum}</span>`:''}`}</span></button>`).join('')
     ||`<div class="empty">${{incele:'İncelenecek analiz yok. “Kadro seç” bölümünden kadro ekleyin.',biten:'Henüz karar verilmedi.',bekleyen:'Sırada kadro yok.',hata:''}[aS.durum]}</div>`;
-  if(!d.analizler.some(a=>a.id===aS.id)&&!aS.kirli){if(d.analizler[0]&&matchMedia('(min-width:861px)').matches)aGoster(d.analizler[0].id);else{aS.id=null;$('aDetay').innerHTML='<div class="empty">Ayrıntı için listeden bir kadro seçin.</div>'}}
+  if(kal)kaydetYazisi();
+  else if(!d.analizler.some(a=>a.id===aS.id)&&!aS.kirli){if(d.analizler[0]&&matchMedia('(min-width:861px)').matches)aGoster(d.analizler[0].id);else{aS.id=aS.a=null;$('aDetay').innerHTML=`<div class="empty" role="status">${aS.bitti&&!d.toplam?'Kararın kaydedildi. İncelenecek kadro kalmadı.':aS.bitti?'Kararın kaydedildi. Sıradaki kadroyu listeden seçin.':'Ayrıntı için listeden bir kadro seçin.'}</div>`}}
+  aS.bitti=false;
 }
 $('aListe').onclick=e=>{const b=e.target.closest('button');if(b&&birak())aGoster(+b.dataset.id)};
 $('aDurum').onclick=e=>{const b=e.target.closest('button');if(b&&birak()){aS.durum=b.dataset.d;aS.sayfa=1;aListele()}};
@@ -475,7 +478,7 @@ $('aKor').onchange=()=>{localStorage.kor=$('aKor').checked?1:'';aS.sayfa=1;aList
 $('aOnceki').onclick=()=>{aS.sayfa--;aListele()};$('aSonraki').onclick=()=>{aS.sayfa++;aListele()};
 
 async function aGoster(id){aS.id=id;aYukle(await api('/api/analiz/'+id));for(const b of $('aListe').children)b.setAttribute?.('aria-current',+b.dataset.id===id)}
-function aYukle(a){aS.a=a;aS.kirli=false;aS.karar={sonuc:a.elle_sonuc,ozellestirme:a.elle_ozellestirme,not:a.elle_not||'',adaylar:{}};aCiz()}
+function aYukle(a,kaydedildi=false){aS.a=a;aS.kirli=false;aS.kaydedildi=kaydedildi;aS.karar={sonuc:a.elle_sonuc,ozellestirme:a.elle_ozellestirme,not:a.elle_not||'',adaylar:{}};aCiz()}
 function aCiz(){
   const a=aS.a,k=a.kadro,K=aS.karar,gizli=$('aKor').checked&&!a.elle_sonuc,bitti=a.durum==='tamam';
   const neden=a.birim_yeri==null&&bitti?esc(a.hata||'Birim YÖK Akademik’te bulunamadı.'):a.birim_yeri===''?'Bu ünvan için birim içinden aday aranmaz; yalnız şartlar değerlendirildi.':'Birimde bu kadroya başvurabilecek ünvanda kimse bulunamadı.';
@@ -490,8 +493,13 @@ function aCiz(){
     <details style="margin-top:8px"><summary>Elle kişi ekle</summary><form id="kisiForm" class="bbar"><input class="metin" name="ad" required placeholder="Ad soyad" aria-label="Ad soyad" style="flex:1 1 180px;width:auto"><input class="metin" name="url" type="url" placeholder="Profil bağlantısı (AVESİS, kurum sayfası…)" aria-label="Profil bağlantısı" style="flex:2 1 240px;width:auto"><button class="sec">Kişiyi ekle</button></form></details>
     <div class="karar"><div class="sat"><span class="ad">Kararım</span>${seg('sonuc',Object.entries(SONUC),K.sonuc)}<a href="#" data-is="yeniden" class="sub">Analizi yenile</a></div>
       <div class="sat"><span class="ad">Özelleşme</span>${seg('ozellestirme',DUZEY.map((t,i)=>[i,i+' · '+t]),K.ozellestirme)}</div>
-      <div class="sat"><textarea id="aNot" rows="1" placeholder="Not" aria-label="Not">${esc(K.not)}</textarea><button id="aKaydet" ${K.sonuc?'':'disabled'}>Kaydet ve sonrakine geç</button><span class="bildirim" id="aMsg" role="status"></span></div></div>`}`;
+      <div class="sat"><textarea id="aNot" rows="1" placeholder="Not" aria-label="Not">${esc(K.not)}</textarea><button id="aKaydet">Kaydet</button><span class="bildirim" id="aMsg" role="status"></span></div></div>`}`;
+  kaydetYazisi();
 }
+/* Listede baska kadro varsa "sonrakine gec", yoksa yalniz "Kaydet"; kor incelemede kayittan sonra ilerleme dugmesi */
+const baskaVar=()=>aS.durum==='incele'&&(aS.ids||[]).some(i=>i!==aS.id);
+function kaydetYazisi(){const b=$('aKaydet');if(!b)return;const kor=$('aKor').checked&&!aS.a.elle_sonuc;
+  b.textContent=aS.kaydedildi&&!aS.kirli?(baskaVar()?'Sonrakine geç':'Bitir'):!kor&&baskaVar()?'Kaydet ve sonrakine geç':'Kaydet'}
 function adayHtml(d,gizli){const u=guvenliUrl(d.profil_url),karar=d.id in aS.karar.adaylar?aS.karar.adaylar[d.id]:d.elle_karar;
   return `<div class="aday"><div class="ust">${gizli||d.uyum==null?'':`<span class="uyum n">${d.uyum}</span>`}<b>${u?`<a href="${u}" target="_blank" rel="noopener noreferrer">${esc(d.ad)}</a>`:esc(d.ad)}</b><span class="sub">${esc(d.unvan||(d.kaynak==='elle'?'elle eklendi':''))}</span></div>
     <div class="sub">${esc((d.kadro_yeri||'').split('/').slice(-2).join(' › '))}${d.alanlar?' · '+esc(d.alanlar):''}</div>
@@ -502,17 +510,22 @@ $('aDetay').addEventListener('click',async e=>{
   const s=e.target.closest('[data-seg] button');
   if(s){const ad=s.parentElement.dataset.seg,v=s.getAttribute('aria-pressed')==='true'?null:s.dataset.d;
     if(ad.startsWith('aday:'))aS.karar.adaylar[ad.slice(5)]=v;else aS.karar[ad]=ad==='ozellestirme'&&v!=null?+v:v;
-    for(const b of s.parentElement.children)b.setAttribute('aria-pressed',b===s&&v!=null);aS.kirli=true;$('aKaydet').disabled=!aS.karar.sonuc;return}
+    for(const b of s.parentElement.children)b.setAttribute('aria-pressed',b===s&&v!=null);aS.kirli=true;$('aMsg').textContent='';kaydetYazisi();return}
   const il=e.target.closest('[data-ilan]');if(il){e.preventDefault();open_(il.dataset.ilan);return}
   const is=e.target.closest('[data-is]');
   if(is){e.preventDefault();if(!birak())return;if(is.dataset.is==='yeniden'&&aS.a.durum==='tamam'&&!confirm('Bu kadro yeniden analiz edilecek. Senin kararın korunur. Devam edilsin mi?'))return;
     try{await gonder(`/api/analiz/${aS.id}/${is.dataset.is}`);aS.id=null;aListele()}catch(x){alert(x.message)}return}
-  if(e.target.id==='aKaydet'){e.target.disabled=true;const eski=aS.id,kor=$('aKor').checked;
-    try{const a=await gonder(`/api/analiz/${eski}/karar`,aS.karar);aS.kirli=false;
-      if(kor){aYukle(a);$('aMsg').textContent='Karar kaydedildi. Yapay zekâ sonucu artık görünüyor.';aListele.call(null)}else{aS.id=null;await aListele()}}
+  if(e.target.id==='aKaydet'){
+    if(aS.kaydedildi&&!aS.kirli){aS.id=null;aS.bitti=true;await aListele();return}
+    if(!aS.karar.sonuc){$('aMsg').className='bildirim hata';$('aMsg').textContent='Önce “Kararım” satırından Sahipli, Sahipsiz ya da Belirsiz seç.';
+      $('aDetay').querySelector('[data-seg=sonuc] button').focus();return}
+    e.target.disabled=true;const kor=$('aKor').checked&&!aS.a.elle_sonuc;
+    try{const a=await gonder(`/api/analiz/${aS.id}/karar`,aS.karar);aS.kirli=false;
+      if(kor||aS.durum!=='incele'){aYukle(a,kor);await aListele(true);$('aMsg').textContent=kor?'Karar kaydedildi. Yapay zekâ sonucu yukarıda.':'Karar kaydedildi.'}
+      else{aS.id=null;aS.bitti=true;await aListele()}}
     catch(x){$('aMsg').className='bildirim hata';$('aMsg').textContent='Kaydedilemedi: '+x.message;e.target.disabled=false}}
 });
-$('aDetay').addEventListener('input',e=>{if(e.target.id==='aNot'){aS.karar.not=e.target.value;aS.kirli=true}});
+$('aDetay').addEventListener('input',e=>{if(e.target.id==='aNot'){aS.karar.not=e.target.value;aS.kirli=true;kaydetYazisi()}});
 $('aDetay').addEventListener('submit',async e=>{e.preventDefault();if(e.target.id!=='kisiForm')return;const f=new FormData(e.target),K=aS.karar,kirli=aS.kirli;
   try{const a=await gonder(`/api/analiz/${aS.id}/kisi`,{ad:f.get('ad'),url:f.get('url')});aS.a=a;aS.karar=K;aS.kirli=kirli;aCiz()}catch(x){alert(x.message)}});
 addEventListener('beforeunload',e=>{if(aS.kirli)e.preventDefault()});
