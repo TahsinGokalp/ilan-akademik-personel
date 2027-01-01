@@ -43,7 +43,7 @@ KALKTI = "NOT " + YAYINDA.format("") + " AS arsivlendi"
 # Iptal edilen ve duzeltme ilaniyla yenilenen kadrolar gecerli sayilmaz
 GECERLI_KADRO = YAYINDA_I + " AND k.durum = ''"
 LIST_COLS = ("id, ilan_no, baslik, kurum, il, yayin_tarihi, resmi_gazete_tarihi, "
-             f"alt_kategori, goruntulenme, {KALKTI}, siteden_kalkma, tur, url")
+             f"alt_kategori, goruntulenme, {KALKTI}, siteden_kalkma, tur, url, ayristirma_sorunu")
 
 
 class Scraper:
@@ -467,6 +467,8 @@ def make_handler(db_path, scraper):
                     if q.get(key):
                         where.append(f"{col} = ?")
                         args.append(q[key])
+                if q.get("arsiv") == "sorunlu":
+                    where.append("COALESCE(ayristirma_sorunu, '') != ''")
                 if q.get("arsiv") in ("0", "1"):
                     where.append(("NOT " if q["arsiv"] == "1" else "") + YAYINDA.format(""))
                 w = ("WHERE " + " AND ".join(where)) if where else ""
@@ -487,7 +489,7 @@ def make_handler(db_path, scraper):
                 except ValueError:
                     return self.send(400, {"hata": "gecersiz id"})
                 rows = query("SELECT id, ilan_no, baslik, kurum, kurum_kodu, kaynak, il, ilce, "
-                             "yayin_tarihi, resmi_gazete_tarihi, kategori, goruntulenme, siteden_kalkma, tur, son_kontrol, "
+                             "yayin_tarihi, resmi_gazete_tarihi, kategori, goruntulenme, siteden_kalkma, tur, son_kontrol, ayristirma_sorunu, "
                              f"{KALKTI}, "
                              "url, icerik_html, icerik_metin, detay_cekildi, ilk_gorulme, son_gorulme "
                              "FROM ilanlar WHERE id=?", (i,))

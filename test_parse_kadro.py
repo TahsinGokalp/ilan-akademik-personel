@@ -4,7 +4,7 @@
 """
 import unittest
 
-from parse_kadro import parse_ilan
+from parse_kadro import ayristirma_sorunu, parse_ilan
 
 
 def tablo(*satirlar):
@@ -92,6 +92,58 @@ class TabloDuzenleri(unittest.TestCase):
         )
         self.assertEqual(ozet(html, "pozisyon_no", "unvan_grup", "dil_min", "sartlar"),
                          [("1", "Araştırma Görevlisi", 65.0, "Fizik lisans mezunu olmak.")])
+
+    def test_birlesik_ya_da_bilinmeyen_birim_basligi(self):
+        for baslik in ("BİRİMİ-BÖLÜM-AD./AS./PR.", "İLANA ÇIKILAN KADRO", "Görev Yeri"):
+            html = tablo(["SIRA NO", baslik, "ÜNVAN", "ADET", "Başvuru yeri", "İLAN ŞARTI"],
+                         ["1", "Fen Fakültesi Fizik Atom Fiziği", "Doçent", "2", "Fen Fakültesi Dekanlığı", "Fizik alanında çalışmış olmak"])
+            self.assertEqual(ozet(html, "birim", "kadro_sayisi"), [("Fen Fakültesi Fizik Atom Fiziği", 2)], baslik)
+
+    def test_ad_kisaltmasi_adet_degil_anabilim_dali(self):
+        for baslik in ("AD. / ASD. / PR.", "AD."):
+            html = tablo(["NO", "BİRİMİ", "BÖLÜMÜ", baslik, "ÜNVANI", "ADET", "ÖZEL ŞART"],
+                         ["1", "Edebiyat Fakültesi", "Tarih", "Ortaçağ Tarihi", "Profesör", "1", "Tarih alanında."])
+            self.assertEqual(ozet(html, "anabilim_dali", "kadro_sayisi"), [("Ortaçağ Tarihi", 1)], baslik)
+
+    def test_baslikla_hucreler_kaymis(self):
+        html = tablo(["Unvan", "Birim", "Bölüm", "Derece", "Adet", "Açıklama"],
+                     ["Tıp Fakültesi", "Dahili Tıp", "Doçent", "1", "1", "Nükleer tıp uzmanı olmak."])
+        self.assertEqual(ozet(html, "birim", "bolum", "unvan_grup"), [("Tıp Fakültesi", "Dahili Tıp", "Doçent")])
+
+    def test_tablo_ortasinda_degisen_hucre_genisligi(self):
+        html = tablo(["No", "Adet", ("Ünvan", 2), ("Birim", 2), "Bölüm", "Açıklama"],
+                     ["1", "1", ("Profesör", 2), ("Fen Fakültesi", 2), "Fizik", "Fizik alanında."],
+                     [("2", 2), "1", ("Doçent", 2), "Tıp Fakültesi", "Kimya", "Kimya alanında."])
+        self.assertEqual(ozet(html, "birim", "bolum", "unvan_grup"),
+                         [("Fen Fakültesi", "Fizik", "Profesör"), ("Tıp Fakültesi", "Kimya", "Doçent")])
+
+    def test_sart_alt_satirda(self):
+        html = tablo(["İlan No", "Birim", "Ünvan", "Adet"], ["1", "Fen Fakültesi", "Doçent", "1"],
+                     ["1", ("İlan Şartı: Kuantum konusunda çalışmış olmak", 3)], ["2", "Fen Fakültesi", "Profesör", "1"])
+        self.assertEqual(ozet(html, "pozisyon_no", "aciklama"), [("1", "Kuantum konusunda çalışmış olmak"), ("2", "")])
+
+    def test_sart_dipnotta(self):
+        harf = tablo(["No", "Birim", "Ünvan", "Adet", "Şartlar"], ["1", "Fen", "Doçent", "1", "(a)"], ["2", "Fen", "Profesör", "1", "(b)"]) \
+            + "<p>a) Fizik alanında doçent olmak.</p><p>b) Kimya alanında doçent olmak.</p>"
+        self.assertEqual(ozet(harf, "sartlar"), [("Fizik alanında doçent olmak.",), ("Kimya alanında doçent olmak.",)])
+        sayi = tablo(["Birim", "Ünvan", "Adet", "Derece"], ["Fen", "Doç.Dr.1", "1", "1"], ["Fen", "Dr.Öğr.Üyesi2", "1", "1"]) \
+            + "<p>AÇIKLAMALAR</p><p><sup>1</sup>Fizik alanında doçent olmak.</p><p>2 Kimya alanında doktora yapmak.</p>"
+        self.assertEqual(ozet(sayi, "unvan", "sartlar"),
+                         [("Doç.Dr.", "Fizik alanında doçent olmak."), ("Dr.Öğr.Üyesi", "Kimya alanında doktora yapmak.")])
+
+    def test_ilgisiz_numarali_liste_dipnot_sayilmaz(self):
+        html = tablo(["No", "Birim", "Ünvan", "Adet"], ["1", "Fen", "Doçent", "1"]) + "<p>1- Devlet memurları kanunundaki şartları taşımak.</p>"
+        self.assertEqual(ozet(html, "sartlar"), [("",)])
+
+    def test_bos_birim_ustten_surer_takvim_atlanir(self):
+        html = tablo(["Birim", "Bölüm", "Ünvan", "Adet", "Şart"], ["Fen Fakültesi", "Fizik", "Doçent", "1", "Fizik alanında."],
+                     ["", "Kimya", "Doçent", "1", "Kimya alanında."], [("İLAN TAKVİMİ", 5)], ["İlan Tarihi", "31.12.2026", "Başvuru", "Sınav", "x"])
+        self.assertEqual(ozet(html, "birim", "bolum"), [("Fen Fakültesi", "Fizik"), ("Fen Fakültesi", "Kimya")])
+
+    def test_eksik_okunan_ilan_isaretlenir(self):
+        k = parse_ilan(tablo(["No", "Bölüm", "Ünvan", "Adet"], ["1", "Fizik", "Doçent", "1"]), "")
+        self.assertEqual(ayristirma_sorunu(k, True), "1/1 kadronun şartı yok")
+        self.assertEqual(ayristirma_sorunu([], True), "tablodan kadro çıkarılamadı")
 
     def test_tire_bos_sayilir(self):
         html = tablo(["Birim", "Bölüm", "Unvan", "Adet", "Şartlar"],

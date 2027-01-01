@@ -89,6 +89,8 @@ def clean(s):
 
 # ---------- baslik eslemesi ----------
 KADRO = "kadro:"         # "kadro:Doçent"  -> o unvandaki kadro adedi
+# PDF'te dikey yazilan basliklar ters okunabiliyor
+_TERS = {"ecered": "derece", "teda": "adet", "ideda": "adedi"}
 KADRO_DERECE = "derece:"  # "derece:Doçent" -> o unvandaki kadronun derecesi
 
 
@@ -96,6 +98,11 @@ def map_header(h):
     f = fold(h)
     if not f:
         return None
+    f = _TERS.get(f, f)
+    if re.search(r"(dil|ingilizce).*(sart|puan|baraj)", f) and "ales" not in f:
+        return "dil"
+    if re.search(r"\bad ?\.?.{0,3}\b(as|asd)\b", f):
+        return "birim" if "birim" in f else "abd"  # "AD. / ASD. / PR.": buradaki "ad" adet degil, anabilim dali
     ug = unvan_grup(h) if len(f) < 45 and "unvan" not in f else ""
     if ug and "," not in ug:
         return KADRO + ug  # unvan basina ayri sutun: hucrede o unvandan kac kadro oldugu yazar
@@ -106,18 +113,22 @@ def map_header(h):
         return "dil"
     if "uzmanlik" in f and not re.search(r"sart|kosul", f):
         return "uzmanlik"
-    if "unvan" in f:
+    if re.search(r"\bunv", f):
         return "unvan"
     if re.search(r"\b(adet|adedi|adt|sayi|sayisi|ad)\b", f) or "kadro sayi" in f or "adet" in f or f.replace(" ", "") == "adedi":
         return "adet"
-    if re.search(r"derece|\bdrc\b|\bder\b|k/d|kadro der|^kd$", f):
+    if re.search(r"derece|\bdrc\b|\bder\b|k/d|kadro der|^k\.? ?/?d\.?$|^dr\.?$", f):
         return "derece"
+    if re.fullmatch(r"(akademik |basvuru )?(ilan )?(deta ?y )?(kodu?|no|numarasi|num\.?)[.:]*|s ?/ ?n[.:]*|(ilan )?s\.? ?no[.:]*", f):
+        return "no"
     if re.fullmatch(r"(ilan |ilan sira |sira |kadro |s\.?n\.?|s\.? ?|)(no|kodu|numarasi|sira no|sira numarasi)[.:]*", f) \
             or re.fullmatch(r"(ilan )?(s\.? ?n\.?|nm\.?|sira)", f):
         return "no"
+    if "aciklama" in f:
+        return "aciklama"  # "ANABILIM DALI/ACIKLAMA" da sart metni tasir
     has_bolum = "bolum" in f or "program" in f
     has_abd = "anabilim" in f or re.search(r"\babd\b|a\.b\.d|\basd\b|bilim dali|sanat dali", f)
-    has_birim = re.search(r"fakulte|birim|yuksekokul|enstitu|meslek|^kurulus$", f)
+    has_birim = re.search(r"fakulte|birim|yuksekokul|enstitu|meslek|^kurulus$|^gorev (yeri|birimi)$|^ilana cikilan kadro$", f)
     if has_birim and (has_bolum or has_abd):
         return "birim"  # birlesik: birim/bolum/abd tek hucrede
     if has_bolum and has_abd:
@@ -128,8 +139,6 @@ def map_header(h):
         return "bolum"
     if has_birim:
         return "birim"
-    if "aciklama" in f:
-        return "aciklama"
     if re.search(r"sart|kosul|aranan|niteli[kg]|kriter|^ilan son hali$", f):
         return "sart"
     if re.fullmatch(r"alani?:?", f):
@@ -179,6 +188,20 @@ def expand_table(table):
     return grid
 
 
+def izgara(table):
+    """Tablonun satirlari. Satirlar ayni sayida hucre iceriyorsa colspan yok sayilir: bazi ilanlarda hucre
+    genislikleri tablo ortasinda degisir ve colspan'e gore acinca sutunlar kayar."""
+    satirlar = [tr.find_all(["td", "th"], recursive=False) for tr in table.find_all("tr")]
+    satirlar = [s for s in satirlar if s]
+    cok = [s for s in satirlar if len(s) > 2]
+    if cok and not any(re.sub(r"\D", "", c.get("rowspan", "1")) not in ("", "1") for s in satirlar for c in s):
+        n = max({len(s) for s in cok}, key=[len(s) for s in cok].count)
+        if n >= 4 and all(len(s) in (1, n) for s in satirlar):
+            metin = [[clean(c.get_text(" ")) for c in s] for s in satirlar]
+            return [m * n if len(m) == 1 else m for m in metin]
+    return expand_table(table)
+
+
 def veri_satiri(row):
     """Baslik olamayacak satir: tek basina sayi, cok uzun metin ya da sart cumlesi iceriyor."""
     return any(c.strip().isdigit() or len(c) > 150 or re.search(r"(olmak|bulunmak|olmasi)\.?$", fold(c))
@@ -205,7 +228,7 @@ def birlestir(ust, alt):
     return alt or ust
 
 
-def tamamla(mapping, rows):
+def tamamla(mapping, basliklar, rows):
     """Tek basina anlami belirsiz basliklari ("KADRO", "ALAN") tablonun geri kalanina bakarak cozer."""
     out = list(mapping)
     for i, key in enumerate(mapping):
@@ -217,8 +240,42 @@ def tamamla(mapping, rows):
                 out[i] = "adet"
             else:
                 out[i] = None
+        elif key == "birim" and i and "birim" in out[:i] and basliklar[i] != basliklar[out.index("birim")] \
+                and "anabilim" in fold(basliklar[i]):
+            out[i] = "bolum" if "abd" in mapping else "abd"  # "ANABILIM DALI / PROGRAM / BAGLI BIRIM"
         elif key == "alan":
             out[i] = None if {"sart", "aciklama"} & set(mapping) else "sart"
+    return out
+
+
+def icerikten_duzelt(mapping, basliklar, rows):
+    """Basligi taninmayan ya da hucreleriyle uyusmayan sutunlari iceriklerine bakarak duzeltir."""
+    out = list(mapping)
+    sutun = lambda i: [r[i] for r in rows if i < len(r) and r[i] and len({c for c in r if c}) > 2]
+    oran = lambda i, f: (sum(map(bool, map(f, h))) / len(h)) if (h := sutun(i)) else 0
+    birim_mi = lambda c: len(c) < 200 and _BIRIM.search(fold(c))
+    unvan_mi = lambda c: len(c) < 80 and unvan_grup(c)
+    rakam_mi = lambda c: re.search(r"\d", c) and len(c) <= 12
+    # "ADET" sanilan ama sayi icermeyen sutun (or. "AD." = anabilim dali)
+    for i, k in enumerate(out):
+        if k == "adet" and sutun(i) and oran(i, rakam_mi) < 0.3:
+            out[i] = None
+            if oran(i, birim_mi) > 0.5 and "birim" not in out:
+                out[i] = "birim"
+            elif "abd" not in out:
+                out[i] = "abd"
+    # Baslikla hucreler kaymis: unvan sutununda unvan yok, baska bir sutunda var
+    if "unvan" in out and len(out) == max(map(len, rows), default=0):
+        i = out.index("unvan")
+        j = next((j for j in range(len(out)) if out[j] != "unvan" and oran(j, unvan_mi) > 0.7), None)
+        if sutun(i) and oran(i, unvan_mi) < 0.2 and j is not None:
+            out.insert(j, out.pop(i))
+    # Birim/bolum sutunu hic yoksa icerigi birim adi olan taninmayan sutun
+    if not {"birim", "bolum", "abd"} & set(out):
+        j = max((j for j in range(len(out)) if out[j] is None
+                 and not re.search(r"basvuru|muracaat|telefon|adres|internet|web|sonuc", fold(basliklar[j]))), key=lambda j: oran(j, birim_mi), default=None)
+        if j is not None and (oran(j, birim_mi) > 0.5 or oran(j, lambda c: re.search(r"bolum|myo|ydyo|\bmyo\b", fold(c))) > 0.5):
+            out[j] = "birim"
     return out
 
 
@@ -234,7 +291,17 @@ def baslik_oku(grid, i):
         if sc2 and any(a and a == b for a, b in zip(grid[i], grid[i + 1])):
             m, n = [birlestir(a, b) for a, b in zip(m, m2)], 2
             basliklar = grid[i + 1]
-    return tamamla(m, grid[i + n:]), basliklar, n
+        elif {map_header(c) for c in grid[i + 1] if c} and all(
+                map_header(c) in ("derece", "adet") for c in grid[i + 1] if c):
+            # PDF'te ust satirla birlesmeyen alt baslik: yalniz DERECESI / ADEDI yazar
+            m, n = [birlestir(a, map_header(b) if b else None) for a, b in zip(m, grid[i + 1])], 2
+    # Ayni tabloda yeni bir baslik blogu varsa oraya kadar olan satirlara bakilir
+    govde = []
+    for row in grid[i + n:]:
+        if header_score(row)[0]:
+            break
+        govde.append(row)
+    return icerikten_duzelt(tamamla(m, basliklar, govde), basliklar, govde), basliklar, n
 
 
 def tekrarsiz(mapping, basliklar):
@@ -276,15 +343,15 @@ def birim_basligi(h):
 def unvan_grup(*texts):
     f = fold(" ".join(t for t in texts if t))
     found = []
-    if re.search(r"dr\.? ?ogr(?:etim)?\.? ?uy|doktor ogretim uye", f):
+    if re.search(r"dr\.? ?ogr(?:etim)?\.? ?u(?:y|\.)|doktor ogretim uye", f):
         found.append("Dr. Öğr. Üyesi")
     if re.search(r"d(?:o|ci)cent|\bdoc\b|\bdoc\.", f):
         found.append("Doçent")
     if re.search(r"profesor|\bprof\b|\bprof\.", f):
         found.append("Profesör")
-    if re.search(r"ogretim gorevlisi|ogr\.? ?gor", f):
+    if re.search(r"ogretim gorevli|ogr\.? ?gor", f):
         found.append("Öğretim Görevlisi")
-    if re.search(r"arastirma gorevlisi|\bar(?:as|s)?\.? ?gor|\barg\b", f):
+    if re.search(r"arastirma gorevli|\bar(?:ast|as|s)?\.? ?gor|\barg\b", f):
         found.append("Araştırma Görevlisi")
     if "okutman" in f:
         found.append("Okutman")
@@ -320,6 +387,51 @@ def dil_from_text(f):
     return v if v and 20 <= v <= 100 else None
 
 
+# ---------- tablo disindaki sartlar ----------
+def dipnotlar(soup):
+    """Tablodan sonra "a) ...", "(b) ..." ya da ACIKLAMALAR basligi altinda "1- ..." diye yazilan sartlar."""
+    kopya = BeautifulSoup(str(soup), "html.parser")
+    for t in kopya.find_all("table"):
+        t.replace_with("\n@@TABLO@@\n")
+    notlar, son, aciklama, tablo = {}, None, False, False
+    satirlar = [clean(x) for x in kopya.get_text("\n").split("\n")]
+    for x in satirlar:
+        if not x:
+            continue
+        f = fold(x)
+        if x == "@@TABLO@@":
+            tablo, aciklama, son = True, False, None
+        elif re.fullmatch(r"(aciklamalar|(aranan )?(ozel )?(sart|nitelik|kosul)lar)[ :]*", f):
+            aciklama, son = True, None
+        elif tablo and (m := re.match(r"\(?([a-zçğıöşü]|\d{1,3})(?:\s*[).\-–]+\s*|\s+|$)(.*)", x)) and (aciklama or not m[1].isdigit()) \
+                and (m[1] not in notlar) and (not m[2] or len(m[2]) > 15 or not m[2][:1].islower()):
+            son = m[1]
+            notlar[son] = m[2]
+        elif son and not notlar[son]:
+            notlar[son] = x  # isaret ayri bir etikette (or. <sup>1</sup>) kalmis
+        else:
+            son = None
+    return {k: v for k, v in notlar.items() if len(v) > 15}
+
+
+def dipnot_isle(kadrolar, notlar):
+    """Sart hucresinde yalniz "(a)" yazan ya da sart sutunu olmayan kadrolara dipnottaki sarti yazar."""
+    if not notlar:
+        return
+    sartsiz = [k for k in kadrolar if len(k["sartlar"] + k["aciklama"] + k["uzmanlik"]) < 6]
+    numara = {}
+    for k in sartsiz:
+        m = re.fullmatch(r"\(?([a-zçğıöşü]|\d{1,3})\)?\.?", clean(k["sartlar"] or k["aciklama"]))
+        u = re.search(r"\D(\d{1,3})$", k["unvan"])
+        numara[id(k)] = m[1] if m else u[1] if u else k["pozisyon_no"] if not (k["sartlar"] or k["aciklama"]) else ""
+    bulunan = [k for k in sartsiz if numara[id(k)] in notlar]
+    if len(bulunan) < 0.7 * len(sartsiz):
+        return  # numaralar tutmuyor; yanlis sart yazmaktansa bos birak
+    for k in bulunan:
+        k["sartlar"], k["aciklama"] = notlar[numara[id(k)]], ""
+        k["unvan"] = re.sub(r"(?<=\D)\d{1,3}$", "", k["unvan"]).strip()
+
+
 # ---------- ana ayristirma ----------
 def parse_ilan(html, baslik):
     soup = BeautifulSoup(html or "", "html.parser")
@@ -334,7 +446,7 @@ def parse_ilan(html, baslik):
     onceki = None  # bir onceki kadro tablosunun (anahtarlar, basliklar) ikilisi
     ctx_birim = ""
     for tno, table in enumerate(soup.find_all("table"), 1):
-        grid = expand_table(table)
+        grid = izgara(table)
         ilk = next((i for i in range(min(6, len(grid))) if header_score(grid[i])[0]), None)
         mapping = devam_eslemesi(grid[:ilk], onceki)
         if ilk is None and mapping is None:
@@ -350,6 +462,14 @@ def parse_ilan(html, baslik):
                 continue
             distinct = {c for c in row if c}
             if not distinct:
+                continue
+            if len(distinct) <= 2 and any(re.match(r"(ilan|sinav|basvuru)[a-z ]* takvimi", fold(c)) for c in distinct):
+                mapping, hdr_fold = None, []  # kadro listesi bitti, ayni tabloda takvim basliyor
+                continue
+            sart_satiri = next((c for c in distinct if re.match(r"(ilan|ozel|aranan|basvuru)[a-z ]* ?(sart|nitelik|kosul)[a-z]* ?:", fold(c))), None)
+            if sart_satiri and len(distinct) <= 2 and out and out[-1]["tablo_no"] == tno:
+                # Sart, kadronun altinda tek hucreli ayri satirda: "Ilan Sarti: ..."
+                out[-1]["aciklama"] = (out[-1]["aciklama"] + " " + sart_satiri.split(":", 1)[1].strip()).strip()
                 continue
             baslik_mi = baslik_oku(grid, sno)
             if baslik_mi:
@@ -392,7 +512,16 @@ def parse_ilan(html, baslik):
                         for k, v in vals.items() if k.startswith(KADRO) and v]
             if not (kadrolar or vals.get("unvan") or vals.get("adet") or vals.get("bolum") or vals.get("abd")):
                 continue
+            onceki_kadro = out[-1] if out and out[-1]["tablo_no"] == tno else None
+            if onceki_kadro and not kadrolar and not any(vals.get(a) for a in ("no", "birim", "bolum", "abd", "adet")) \
+                    and not unvan_grup(vals.get("unvan")):
+                # Sayfa sonunda bolunen satirin devami
+                for hedef, a in (("unvan", "unvan"), ("sartlar", "sart"), ("aciklama", "aciklama")):
+                    onceki_kadro[hedef] = (onceki_kadro[hedef] + " " + vals.get(a, "")).strip()
+                continue
             birim, bolum = vals.get("birim", ""), vals.get("bolum", "")
+            if not birim and "birim" in mapping and onceki_kadro and not ctx_birim:
+                birim = onceki_kadro["birim"]  # dikey birlesik birim hucresi yalniz ilk satirda yaziyor
             if not birim:
                 birim = ctx_birim
             elif _BIRIM.search(fold(ctx_birim)) and not (bolum or vals.get("abd")) and not _BIRIM.search(fold(birim)):
@@ -419,7 +548,30 @@ def parse_ilan(html, baslik):
                     "ales_min": ales_min, "dil_min": dil_min, "sartlar": sartlar, "aciklama": aciklama,
                     "ham": ham,
                 })
+    dipnot_isle(out, dipnotlar(soup))
+    for k in out:  # dipnottan ya da alt satirdan gelen sarttaki puanlar
+        ftxt = fold(k["sartlar"] + " " + k["aciklama"])
+        k["ales_min"] = k["ales_min"] if k["ales_min"] is not None or k["ales_puani"] else ales_from_text(ftxt)
+        k["dil_min"] = k["dil_min"] if k["dil_min"] is not None or k["yabanci_dil_puani"] else dil_from_text(ftxt)
     return out
+
+
+def ayristirma_sorunu(kadrolar, tablo_var):
+    """Insanin bakmasi gereken ilan icin kisa aciklama; sorun yoksa bos."""
+    if not kadrolar:
+        return "tablodan kadro çıkarılamadı" if tablo_var else ""
+    n, out = len(kadrolar), []
+    for ad, kosul in (("birimi yok", lambda k: not (k["birim"] or k["bolum"] or k["anabilim_dali"])),
+                      ("ünvanı tanınmadı", lambda k: not k["unvan_grup"]),
+                      ("sütunları kaymış", lambda k: any(re.match(r"(profesor|docent|d(okto)?r\.? ?ogr|ogretim (uye|gor)|ogr\.? ?gor|arastirma gor|ar[a-z]{0,3}\.? ?gor)", fold(k[a]))
+                                                         for a in ("birim", "bolum", "anabilim_dali"))
+                       or len(k["bolum"] + k["birim"]) > 400),
+                      ("adedi sayı değil", lambda k: k["ham"].get("adet") and not re.search(r"\d|^[Iil]$", k["ham"]["adet"])),
+                      ("şartı yok", lambda k: len(k["sartlar"] + k["aciklama"] + k["uzmanlik"]) < 6)):
+        s = sum(map(bool, map(kosul, kadrolar)))
+        if s:
+            out.append(f"{s}/{n} kadronun {ad}")
+    return "; ".join(out)
 
 
 def ilan_turu(baslik, metin=""):
@@ -492,8 +644,10 @@ def _parse_all(db):
     n = 0
     for ilan_id, baslik, kurum, il, html in db.execute(
             "SELECT id, baslik, kurum, il, icerik_html FROM ilanlar WHERE icerik_html IS NOT NULL").fetchall():
-        sira = {}
-        for r in parse_ilan(html, baslik):
+        sira, kadrolar = {}, parse_ilan(html, baslik)
+        db.execute("UPDATE ilanlar SET ayristirma_sorunu=? WHERE id=?",
+                   (ayristirma_sorunu(kadrolar, "<table" in html) if ilan_turu(baslik) == "ilan" else "", ilan_id))
+        for r in kadrolar:
             yer = f"{ilan_id}:{r['tablo_no']}:{r['satir_no']}"
             sira[yer] = sira.get(yer, 0) + 1
             ara = fold(" ".join([kurum or "", il or "", r["birim"], r["bolum"], r["anabilim_dali"],
@@ -521,6 +675,9 @@ def report(db):
           "| kadro sayisi toplami:", q("SELECT SUM(kadro_sayisi) FROM kadrolar")[0][0])
     print("kadrosu cikmayan ilan:", [r[0] for r in q(
         "SELECT id FROM ilanlar WHERE id NOT IN (SELECT ilan_id FROM kadrolar)")])
+    print("bakilmasi gereken ilan:")
+    for i, kurum, sorun in q("SELECT id, kurum, ayristirma_sorunu FROM ilanlar WHERE ayristirma_sorunu != '' ORDER BY id DESC"):
+        print(f"  {i} {kurum}: {sorun}")
     for col in ("birim", "bolum", "unvan_grup", "sartlar", "kadro_sayisi", "ales_min", "dil_min"):
         print(f"bos {col}:", q(f"SELECT COUNT(*) FROM kadrolar WHERE {col} IS NULL OR {col}=''")[0][0])
     print("unvan dagilimi:", q("SELECT unvan_grup, COUNT(*) FROM kadrolar GROUP BY 1 ORDER BY 2 DESC"))
